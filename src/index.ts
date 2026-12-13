@@ -13,6 +13,7 @@ import {
   problemResponse,
 } from "./http";
 import { matchRoute } from "./routes";
+import { streamzHandler } from "./handlers/streamz";
 
 const META_PATHS = new Set(["/", "/docs", "/openapi.yaml", "/healthz"]);
 
@@ -29,8 +30,10 @@ function finalize(response: Response, env: Env, requestId: string): Response {
   return applyCommonHeaders(identified, env);
 }
 
+const STREAMZ_PATTERN = /^\/streamz\/([A-Za-z0-9_-]{1,64})$/;
+
 export default {
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const requestId = crypto.randomUUID();
     const url = new URL(request.url);
 
@@ -75,6 +78,21 @@ export default {
 
       if (url.pathname === "/healthz") {
         return finalize(healthHandler({ request, env, url, params: {} }), env, requestId);
+      }
+
+      // /streamz/:trackId — decrypting audio proxy. Handled outside the
+      // versioned route table and without PROXY_API_KEY: native players
+      // cannot attach auth headers to a streamUrl.
+      const streamzMatch = STREAMZ_PATTERN.exec(url.pathname);
+      if (streamzMatch !== null) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          throw methodNotAllowed(["GET", "HEAD", "OPTIONS"]);
+        }
+        return finalize(
+          await streamzHandler({ request, env, url, params: { trackId: streamzMatch[1]! }, ctx }),
+          env,
+          requestId,
+        );
       }
 
       const match = matchRoute(request.method, url.pathname);

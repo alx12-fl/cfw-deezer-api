@@ -28,6 +28,23 @@ export async function trackHandler({ env, params }: RequestContext): Promise<Res
   return json({ data: { ...detail, streamUrl: streamUrl ?? null } });
 }
 
+/** Resolves the signed Deezer CDN URL for a track, or throws 404. */
+export async function resolveTrackStreamUrl(
+  env: RequestContext["env"],
+  trackId: string,
+): Promise<string> {
+  const data = await pipeQuery<TrackData>(env, TRACK_QUERY, { id: trackId });
+  if (data.track === null) {
+    throw notFound("Track", trackId);
+  }
+  const detail = mapTrackDetail(data.track);
+  const streamUrl = detail.mediaToken ? await resolveMediaUrl(env, detail.mediaToken) : null;
+  if (streamUrl === null) {
+    throw notFound("Track stream", trackId);
+  }
+  return streamUrl;
+}
+
 export async function trackRelatedHandler({
   env,
   params,

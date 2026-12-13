@@ -5,6 +5,7 @@ export interface RequestContext {
   env: Env;
   url: URL;
   params: Record<string, string>;
+  ctx?: ExecutionContext;
 }
 
 export type Handler = (context: RequestContext) => Promise<Response> | Response;

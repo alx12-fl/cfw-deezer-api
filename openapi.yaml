@@ -817,6 +817,63 @@ paths:
           $ref: "#/components/responses/NotFound"
         default:
           $ref: "#/components/responses/Problem"
+  /streamz/{trackId}:
+    get:
+      tags: [Tracks]
+      operationId: streamTrack
+      summary: Decrypted audio stream for a track
+      description: |
+        Streams the track audio with Deezer's chunk encryption removed
+        (Blowfish-CBC on every 3rd 2048-byte chunk). Supports single-range
+        requests; the requested span is aligned down to a 2048-byte boundary
+        upstream so only the needed bytes are fetched and decrypted.
+        Full-file and large-span responses are assembled internally from
+        fixed-size span requests (each a separate invocation decrypting at
+        most 512 KiB), keeping per-request CPU bounded on the Free tier
+        regardless of file size or quality (MP3 or FLAC).
+        Outside /v1 and /v2 and not gated by PROXY_API_KEY, because native
+        players cannot attach auth headers to a stream URL.
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+          example: "bytes=0-1048575"
+      responses:
+        "200":
+          description: Decrypted audio (full file).
+          content:
+            audio/mpeg: {}
+            audio/flac: {}
+        "206":
+          description: Decrypted audio (requested byte range).
+          content:
+            audio/mpeg: {}
+            audio/flac: {}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "416":
+          description: Range not satisfiable.
+        default:
+          $ref: "#/components/responses/Problem"
+    head:
+      tags: [Tracks]
+      operationId: streamTrackHead
+      summary: Headers for the decrypted audio stream
+      description: Resolves the track and reports the decrypted stream length and type without a body.
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: Headers only.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearerAuth:

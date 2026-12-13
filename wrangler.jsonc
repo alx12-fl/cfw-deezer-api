@@ -11,9 +11,20 @@
       "type": "Text",
       "globs": ["**/*.yaml"],
       "fallthrough": true
+    },
+    {
+      "type": "CompiledWasm",
+      "globs": ["**/*.wasm"],
+      "fallthrough": true
     }
   ],
   "vars": {
     "CORS_ORIGIN": "*"
-  }
+  },
+  "services": [
+    {
+      "binding": "SELF",
+      "service": "deezer-pipe-proxy"
+    }
+  ]
 }

@@ -13,4 +13,10 @@ export interface Env {
   GW_URL?: string;
   /** Override for the media URL resolution endpoint (useful in tests). */
   MEDIA_URL?: string;
+  /**
+   * Self service binding (same worker) used by /streamz/ to pull fixed-size
+   * decrypted spans in separate invocations. Optional: without it, large
+   * requests fall back to single-invocation decrypt streaming.
+   */
+  SELF?: Fetcher;
 }
