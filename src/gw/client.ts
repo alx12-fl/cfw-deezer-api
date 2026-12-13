@@ -1,0 +1,295 @@
+import type { Env } from "../env";
+import {
+  DeezerAuthError,
+  DeezerHttpError,
+  DeezerTimeoutError,
+  DeezerTransportError,
+} from "../deezer/errors";
+import { GwApiError } from "./errors";
+
+export const DEFAULT_GW_URL = "https://www.deezer.com/ajax/gw-light.php";
+export const DEFAULT_MEDIA_URL = "https://media.deezer.com/v1/get_url";
+const REQUEST_TIMEOUT_MS = 15_000;
+const TOKEN_TTL_MS = 10 * 60 * 1000;
+
+interface GwEnvelope<T> {
+  error?: unknown;
+  results?: T;
+}
+
+interface GwSession {
+  value: string;
+  licenseToken?: string | null;
+  expiresAt: number;
+}
+
+let cachedCheckForm: GwSession | undefined;
+let pendingCheckForm: Promise<string> | undefined;
+const sessionCookies = new Map<string, string>();
+
+/** Clears the per-isolate gw-light session cache. Exposed for tests. */
+export function resetGwTokenCacheForTests(): void {
+  cachedCheckForm = undefined;
+  pendingCheckForm = undefined;
+  sessionCookies.clear();
+}
+
+function hasErrors(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false;
+  }
+  if (Array.isArray(error)) {
+    return error.length > 0;
+  }
+  if (typeof error === "string") {
+    return error.trim() !== "";
+  }
+  if (typeof error === "object") {
+    return Object.keys(error).length > 0;
+  }
+  return Boolean(error);
+}
+
+function errorSummary(error: unknown): string {
+  if (Array.isArray(error)) {
+    return error.map(String).join("; ");
+  }
+  if (typeof error === "string") {
+    return error;
+  }
+  if (error !== null && typeof error === "object") {
+    return Object.entries(error as Record<string, unknown>)
+      .map(([key, value]) => `${key}: ${String(value)}`)
+      .join("; ");
+  }
+  return String(error);
+}
+
+function isTokenError(error: unknown): boolean {
+  const summary = errorSummary(error).toLowerCase();
+  return summary.includes("token") || summary.includes("csrf") || summary.includes("session");
+}
+
+function cookieHeader(arl: string): string {
+  const parts = [`arl=${arl}`];
+  for (const [name, value] of sessionCookies) {
+    parts.push(`${name}=${value}`);
+  }
+  return parts.join("; ");
+}
+
+/**
+ * gw-light ties the CSRF token to a `sid` cookie returned by getUserData,
+ * so the session cookie has to be replayed on every follow-up call.
+ */
+function storeResponseCookies(response: Response): void {
+  const setCookie = response.headers.get("set-cookie");
+  if (setCookie === null) {
+    return;
+  }
+
+  for (const entry of setCookie.split(/,(?=\s*[A-Za-z0-9!#$%&'*+\-.^_`|~]+=)/)) {
+    const pair = entry.split(";")[0];
+    if (pair === undefined) {
+      continue;
+    }
+    const separator = pair.indexOf("=");
+    if (separator <= 0) {
+      continue;
+    }
+    const name = pair.slice(0, separator).trim();
+    const value = pair.slice(separator + 1).trim();
+    if (name !== "") {
+      sessionCookies.set(name, value);
+    }
+  }
+}
+
+async function gwFetch(env: Env, url: URL, body: unknown): Promise<Response> {
+  const arl = env.DEEZER_ARL?.trim();
+  if (arl === undefined || arl === "") {
+    throw new DeezerAuthError("DEEZER_ARL is not configured on this Worker.");
+  }
+
+  const headers = new Headers({
+    Accept: "application/json, text/plain, */*",
+    Cookie: cookieHeader(arl),
+  });
+  const init: RequestInit = {
+    method: body === undefined ? "GET" : "POST",
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  };
+
+  if (body !== undefined) {
+    headers.set("Content-Type", "application/json");
+    init.body = JSON.stringify(body);
+  }
+
+  try {
+    const response = await fetch(url, init);
+    storeResponseCookies(response);
+    return response;
+  } catch (cause) {
+    if (
+      cause instanceof DOMException &&
+      (cause.name === "TimeoutError" || cause.name === "AbortError")
+    ) {
+      throw new DeezerTimeoutError("gw-light did not respond in time.");
+    }
+    throw new DeezerTransportError("Could not reach gw-light.php.", { cause });
+  }
+}
+
+async function readEnvelope<T>(response: Response): Promise<GwEnvelope<T>> {
+  if (!response.ok) {
+    throw new DeezerHttpError(response.status, `gw-light returned HTTP ${response.status}.`, {
+      retryAfter: response.headers.get("Retry-After"),
+    });
+  }
+
+  const text = await response.text();
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("gw-light response is not a JSON object");
+    }
+    return parsed as GwEnvelope<T>;
+  } catch (cause) {
+    throw new GwApiError("gw-light returned an invalid JSON response.", { cause });
+  }
+}
+
+async function fetchCheckForm(env: Env): Promise<string> {
+  const url = new URL(env.GW_URL ?? DEFAULT_GW_URL);
+  url.searchParams.set("method", "deezer.getUserData");
+  url.searchParams.set("input", "3");
+  url.searchParams.set("api_version", "1.0");
+  url.searchParams.set("api_token", "null");
+
+  const envelope = await readEnvelope<{
+    checkForm?: unknown;
+    USER?: {
+      USER_ID?: unknown;
+      OPTIONS?: { license_token?: unknown } | null;
+    } | null;
+  }>(await gwFetch(env, url, undefined));
+
+  const checkForm = envelope.results?.checkForm;
+  const userId = Number(envelope.results?.USER?.USER_ID ?? 0);
+  const licenseToken =
+    (envelope.results?.USER?.OPTIONS?.license_token as string | undefined) ?? null;
+
+  if (
+    typeof checkForm !== "string" ||
+    checkForm === "" ||
+    !Number.isFinite(userId) ||
+    userId <= 0
+  ) {
+    throw new DeezerAuthError("gw-light did not accept the ARL. Check the DEEZER_ARL secret.");
+  }
+
+  cachedCheckForm = { value: checkForm, licenseToken, expiresAt: Date.now() + TOKEN_TTL_MS };
+  return checkForm;
+}
+
+async function getCheckForm(env: Env, forceRefresh: boolean): Promise<string> {
+  if (forceRefresh) {
+    cachedCheckForm = undefined;
+    sessionCookies.clear();
+  }
+  if (cachedCheckForm !== undefined && cachedCheckForm.expiresAt > Date.now()) {
+    return cachedCheckForm.value;
+  }
+
+  pendingCheckForm ??= fetchCheckForm(env).finally(() => {
+    pendingCheckForm = undefined;
+  });
+
+  return pendingCheckForm;
+}
+
+async function getLicenseToken(env: Env, forceRefresh: boolean): Promise<string | null> {
+  await getCheckForm(env, forceRefresh);
+  return cachedCheckForm?.licenseToken ?? null;
+}
+
+/**
+ * Resolves a Deezer media token into a playable CDN stream URL via
+ * media.deezer.com/v1/get_url. Returns null when the token has no license
+ * context, the media endpoint rejects it, or the response carries no URL —
+ * callers treat the result as a nullable streamUrl.
+ */
+export async function resolveMediaUrl(env: Env, trackToken: string): Promise<string | null> {
+  const licenseToken = await getLicenseToken(env, false);
+  if (!licenseToken) {
+    return null;
+  }
+
+  const url = new URL(env.MEDIA_URL ?? DEFAULT_MEDIA_URL);
+
+  const body = {
+    license_token: licenseToken,
+    media: [{ type: "FULL", formats: [{ cipher: "BF_CBC_STRIPE", format: "MP3_128" }] }],
+    track_tokens: [trackToken],
+  };
+
+  try {
+    const response = await fetch(url.toString(), {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const parsed = await response.json() as { data?: Array<{ media?: Array<{ sources?: Array<{ url?: unknown }> }> }> } | null;
+    const streamUrl = parsed?.data?.[0]?.media?.[0]?.sources?.[0]?.url;
+    return typeof streamUrl === "string" ? streamUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calls a gw-light.php method and returns its `results` payload.
+ * A token-related error retries once with a fresh session token.
+ */
+export async function gwCall<T>(
+  env: Env,
+  method: string,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const token = await getCheckForm(env, attempt > 0);
+
+    const url = new URL(env.GW_URL ?? DEFAULT_GW_URL);
+    url.searchParams.set("method", method);
+    url.searchParams.set("input", "3");
+    url.searchParams.set("api_version", "1.0");
+    url.searchParams.set("api_token", token);
+
+    const envelope = await readEnvelope<T>(await gwFetch(env, url, params));
+
+    if (hasErrors(envelope.error)) {
+      if (attempt === 0 && isTokenError(envelope.error)) {
+        continue;
+      }
+      throw new GwApiError(`gw-light ${method} failed: ${errorSummary(envelope.error)}`);
+    }
+
+    if (envelope.results === undefined) {
+      throw new GwApiError(`gw-light ${method} returned no results.`);
+    }
+
+    return envelope.results;
+  }
+
+  throw new GwApiError("gw-light rejected the session token.");
+}

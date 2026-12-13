@@ -1,0 +1,16 @@
+export interface Env {
+  /** Deezer ARL cookie value. Store it as a secret, never in wrangler.jsonc. */
+  DEEZER_ARL?: string;
+  /** Optional key that callers must present to use this proxy. */
+  PROXY_API_KEY?: string;
+  /** Value for Access-Control-Allow-Origin. Defaults to "*". */
+  CORS_ORIGIN?: string;
+  /** Override for the Pipe GraphQL endpoint (useful in tests). */
+  PIPE_URL?: string;
+  /** Override for the ARL login endpoint (useful in tests). */
+  AUTH_URL?: string;
+  /** Override for the legacy gw-light endpoint (useful in tests). */
+  GW_URL?: string;
+  /** Override for the media URL resolution endpoint (useful in tests). */
+  MEDIA_URL?: string;
+}

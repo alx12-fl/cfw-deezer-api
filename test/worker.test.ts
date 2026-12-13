@@ -1,0 +1,471 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetTokenCacheForTests } from "../src/deezer/auth";
+import type { Env } from "../src/env";
+import { resetGwTokenCacheForTests } from "../src/gw/client";
+import worker from "../src/index";
+
+const executionContext = {
+  waitUntil: () => {},
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
+const env: Env = { DEEZER_ARL: "test-arl" };
+
+function base64url(value: string): string {
+  return btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function makeJwt(): string {
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  return `${base64url(JSON.stringify({ alg: "none" }))}.${base64url(
+    JSON.stringify({ exp: expiresAt, userId: "1" }),
+  )}.signature`;
+}
+
+function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+}
+
+function stubUpstream(pipeResponse: () => Response): ReturnType<typeof vi.fn> {
+  const jwt = makeJwt();
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith("https://auth.deezer.com/")) {
+      return new Response(JSON.stringify({ jwt }), {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      });
+    }
+    if (url === "https://pipe.deezer.com/api") {
+      return pipeResponse();
+    }
+    if (url.startsWith("https://media.deezer.com/")) {
+      return jsonResponse({
+        data: [{ media: [{ sources: [{ url: "https://cdn.example.com/stream/123" }] }] }],
+      });
+    }
+    if (url.startsWith("https://www.deezer.com/")) {
+      const gwUrl = new URL(url);
+      if (gwUrl.searchParams.get("method") === "deezer.getUserData") {
+        return new Response(
+          JSON.stringify({
+            error: [],
+            results: { checkForm: "csrf-token", USER: { USER_ID: 1, OPTIONS: { license_token: "license-token" } } },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      return jsonResponse({ error: [], results: null });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function stubGw(result: unknown): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+    );
+    if (url.hostname === "www.deezer.com") {
+      if (url.searchParams.get("method") === "deezer.getUserData") {
+        return new Response(
+          JSON.stringify({
+            error: [],
+            results: { checkForm: "csrf-token", USER: { USER_ID: 1, OPTIONS: { license_token: "license-token" } } },
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "Set-Cookie": "sid=test-sid; Path=/; Domain=.deezer.com; HttpOnly",
+            },
+          },
+        );
+      }
+      return jsonResponse({ error: [], results: result });
+    }
+    if (url.hostname === "media.deezer.com") {
+      return jsonResponse({
+        data: [{ media: [{ sources: [{ url: "https://cdn.example.com/stream/123" }] }] }],
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+async function call(
+  path: string,
+  init: RequestInit = {},
+  requestEnv: Env = env,
+): Promise<Response> {
+  return worker.fetch(new Request(`https://proxy.test${path}`, init), requestEnv, executionContext);
+}
+
+beforeEach(() => {
+  resetTokenCacheForTests();
+  resetGwTokenCacheForTests();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("GET /v2/tracks/{trackId}", () => {
+  it("proxies a track and authenticates upstream", async () => {
+    const fetchMock = stubUpstream(() =>
+      jsonResponse({
+        data: {
+          track: {
+            id: "123",
+            title: "Song",
+            duration: 200,
+            isExplicit: false,
+            ISRC: null,
+            media: { token: { payload: "pipe-token-123" } },
+            diskInfo: { diskNumber: 1, trackNumber: 1 },
+            album: null,
+            contributors: { edges: [] },
+            releaseDate: null,
+            popularity: null,
+          },
+        },
+      }),
+    );
+
+    const response = await call("/v2/tracks/123");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: { id: string; streamUrl: string | null; mediaToken: string | null; artists: unknown[] };
+    };
+    expect(body.data.id).toBe("123");
+    expect(body.data.streamUrl).toBe("https://cdn.example.com/stream/123");
+    expect(body.data.mediaToken).toBe("pipe-token-123");
+    expect(body.data.artists).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    const pipeInit = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    expect(new Headers(pipeInit?.headers).get("Authorization")).toMatch(/^Bearer /);
+  });
+
+  it("maps an upstream not-found to a 404 problem", async () => {
+    stubUpstream(() =>
+      jsonResponse({
+        data: { track: null },
+        errors: [
+          { message: "Track not found", extensions: { code: "ERR_TRACK_NOT_FOUND" } },
+        ],
+      }),
+    );
+
+    const response = await call("/v2/tracks/999");
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Content-Type")).toContain("application/problem+json");
+
+    const body = (await response.json()) as { code: string; status: number; requestId: string };
+    expect(body).toMatchObject({ code: "not_found", status: 404 });
+    expect(body.requestId).toBeTruthy();
+    expect(response.headers.get("X-Request-Id")).toBe(body.requestId);
+  });
+});
+
+describe("GET /v2/audiobooks/{audiobookId}", () => {
+  it("proxies an audiobook with split contributors", async () => {
+    stubUpstream(() =>
+      jsonResponse({
+        data: {
+          audiobook: {
+            id: "77",
+            displayTitle: "A Book",
+            duration: 3600,
+            fansCount: 2,
+            isExplicit: false,
+            chaptersCount: 3,
+            discsCount: 1,
+            contributors: {
+              edges: [
+                { roles: ["AUTHOR"], node: { id: "1", name: "Author" } },
+                { roles: ["NARRATOR"], node: { id: "2", name: "Narrator" } },
+              ],
+            },
+          },
+        },
+      }),
+    );
+
+    const response = await call("/v2/audiobooks/77");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { title: string; authors: unknown[]; narrators: unknown[] };
+    };
+    expect(body.data.title).toBe("A Book");
+    expect(body.data.authors).toEqual([{ id: "1", name: "Author" }]);
+    expect(body.data.narrators).toEqual([{ id: "2", name: "Narrator" }]);
+  });
+});
+
+describe("validation and routing", () => {
+  it("rejects an invalid limit before calling upstream", async () => {
+    const response = await call("/v2/search?q=daft&limit=0");
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("invalid_request");
+  });
+
+  it("returns 405 with an Allow header for the wrong method", async () => {
+    const response = await call("/v2/search", { method: "POST" });
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe("GET, OPTIONS");
+  });
+
+  it("answers CORS preflight", async () => {
+    const response = await call("/v2/search", {
+      method: "OPTIONS",
+      headers: { Origin: "https://example.com" },
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(response.headers.get("Access-Control-Allow-Methods")).toContain("GET");
+  });
+});
+
+describe("proxy API key", () => {
+  const protectedEnv: Env = { ...env, PROXY_API_KEY: "secret" };
+
+  it("rejects missing keys", async () => {
+    const response = await call("/v2/search?q=daft", {}, protectedEnv);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toContain("Bearer");
+  });
+
+  it("accepts a bearer key", async () => {
+    stubUpstream(() =>
+      jsonResponse({ data: { search: { results: { tracks: { edges: [] } } } } }),
+    );
+
+    const response = await call(
+      "/v2/search?q=daft&type=track",
+      { headers: { Authorization: "Bearer secret" } },
+      protectedEnv,
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it("accepts an X-Api-Key header", async () => {
+    stubUpstream(() =>
+      jsonResponse({ data: { search: { results: { artists: { edges: [] } } } } }),
+    );
+
+    const response = await call(
+      "/v2/search?q=daft&type=artist",
+      { headers: { "X-Api-Key": "secret" } },
+      protectedEnv,
+    );
+    expect(response.status).toBe(200);
+  });
+});
+
+describe("upstream failures", () => {
+  it("maps a rejected ARL to 503", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("rejected", { status: 401 })),
+    );
+
+    const response = await call("/v2/tracks/1");
+    expect(response.status).toBe(503);
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("upstream_auth_failed");
+  });
+
+  it("maps upstream rate limiting to 429 and forwards Retry-After", async () => {
+    stubUpstream(
+      () => new Response("slow down", { status: 429, headers: { "Retry-After": "12" } }),
+    );
+
+    const response = await call("/v2/tracks/1");
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("12");
+  });
+});
+
+describe("meta endpoints", () => {
+  it("reports health", async () => {
+    const response = await call("/healthz");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      status: string;
+      credentialsConfigured: boolean;
+    };
+    expect(body).toEqual(
+      expect.objectContaining({ status: "ok", credentialsConfigured: true }),
+    );
+  });
+
+  it("serves the OpenAPI document", async () => {
+    const response = await call("/openapi.yaml");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toContain("application/yaml");
+    expect(await response.text()).toContain("openapi: 3.1.0");
+  });
+});
+
+describe("GET /v1 (gw-light)", () => {
+  it("proxies a track with a gw-light session token", async () => {
+    const fetchMock = stubGw({
+      SNG_ID: "123",
+      SNG_TITLE: "Song",
+      DURATION: 200,
+      TRACK_TOKEN: "gw-token-123",
+      PREVIEW_URL: "https://example.invalid/stream/123",
+      ARTISTS: [{ ART_ID: "7", ART_NAME: "Artist" }],
+    });
+
+    const response = await call("/v1/tracks/123");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: { id: string; streamUrl: string | null; mediaToken: string | null; artists: unknown[] };
+    };
+    expect(body.data.id).toBe("123");
+    expect(body.data.streamUrl).toBe("https://cdn.example.com/stream/123");
+    expect(body.data.mediaToken).toBe("gw-token-123");
+    expect(body.data.artists).toEqual([{ id: "7", name: "Artist" }]);
+
+    const gwUrl = new URL(String(fetchMock.mock.calls[1]?.[0]));
+    expect(gwUrl.searchParams.get("method")).toBe("song.getData");
+    expect(gwUrl.searchParams.get("api_token")).toBe("csrf-token");
+
+    const gwHeaders = new Headers(
+      fetchMock.mock.calls[1]?.[1]?.headers as HeadersInit | undefined,
+    );
+    expect(gwHeaders.get("Cookie")).toContain("sid=test-sid");
+  });
+
+  it("maps a playlist detail from deezer.pagePlaylist", async () => {
+    stubGw({
+      DATA: {
+        PLAYLIST_ID: "5",
+        TITLE: "Mix",
+        DESCRIPTION: null,
+        PLAYLIST_PICTURE: null,
+        NB_SONG: 2,
+        DURATION: 100,
+        PARENT_USER_ID: 11,
+        PARENT_USERNAME: "Alex",
+      },
+      SONGS: { data: [], total: 0 },
+    });
+
+    const response = await call("/v1/playlists/5");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { id: string; title: string; owner: { id: string; name: string } };
+    };
+    expect(body.data).toMatchObject({
+      id: "5",
+      title: "Mix",
+      owner: { id: "11", name: "Alex" },
+    });
+  });
+
+  it("searches through deezer.pageSearch", async () => {
+    stubGw({
+      TRACK: {
+        data: [
+          {
+            SNG_ID: "1",
+            SNG_TITLE: "Song",
+            DURATION: 100,
+            ARTISTS: [{ ART_ID: "7", ART_NAME: "Artist" }],
+          },
+        ],
+      },
+      ARTIST: { data: [{ ART_ID: "7", ART_NAME: "Artist", NB_FAN: 5 }] },
+      ALBUM: {
+        data: [
+          {
+            ALB_ID: "9",
+            ALB_TITLE: "Album",
+            ARTISTS: [{ ART_ID: "7", ART_NAME: "Artist" }],
+            NUMBER_TRACK: 1,
+          },
+        ],
+      },
+      PLAYLIST: { data: [{ PLAYLIST_ID: "5", TITLE: "Mix", NB_SONG: 3 }] },
+      SHOW: { data: [{ SHOW_ID: "10", SHOW_NAME: "Show" }] },
+      EPISODE: {
+        data: [{ EPISODE_ID: "20", EPISODE_TITLE: "Ep", SHOW_ID: "10", SHOW_NAME: "Show" }],
+      },
+      LIVESTREAM: { data: [{ LIVESTREAM_ID: "30", LIVESTREAM_TITLE: "Live" }] },
+    });
+
+    const response = await call("/v1/search?q=daft&limit=10");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: {
+        tracks: unknown[];
+        albums: unknown[];
+        artists: unknown[];
+        playlists: unknown[];
+        podcasts: unknown[];
+        episodes: unknown[];
+        livestreams: unknown[];
+      };
+    };
+    expect(body.data.tracks).toHaveLength(1);
+    expect(body.data.albums).toHaveLength(1);
+    expect(body.data.artists).toHaveLength(1);
+    expect(body.data.playlists).toHaveLength(1);
+    expect(body.data.podcasts).toHaveLength(1);
+    expect(body.data.episodes).toHaveLength(1);
+    expect(body.data.livestreams).toHaveLength(1);
+  });
+
+  it("maps a gw-light not-found error to 404", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url,
+        );
+        if (url.searchParams.get("method") === "deezer.getUserData") {
+          return jsonResponse({
+            error: [],
+            results: { checkForm: "csrf-token", USER: { USER_ID: 1, OPTIONS: { license_token: "license-token" } } },
+          });
+        }
+        return jsonResponse({ error: { DATA_ERROR: "No song data" }, results: null });
+      }),
+    );
+
+    const response = await call("/v1/tracks/999");
+    expect(response.status).toBe(404);
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("not_found");
+  });
+
+  it("rejects a non-numeric gw-light cursor", async () => {
+    stubGw({ PLAYLIST_ID: "5", SONGS: [] });
+
+    const response = await call("/v1/playlists/5/tracks?after=abc");
+    expect(response.status).toBe(400);
+  });
+});

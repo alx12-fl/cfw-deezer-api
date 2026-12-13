@@ -1,0 +1,1707 @@
+openapi: 3.1.0
+info:
+  title: Deezer Pipe Proxy
+  version: 2.2.1
+  description: |
+    A metadata-only REST facade over two Deezer upstreams, designed to run on
+    Cloudflare Workers:
+
+    * `/v2` maps Deezer's Pipe GraphQL API (`https://pipe.deezer.com/api`).
+    * `/v1` maps the legacy `gw-light.php` API.
+
+    * Deezer authentication happens server-side with an ARL secret. Clients
+      never see Deezer credentials.
+    * Responses are JSON. Errors use RFC 9457 problem details
+      (`application/problem+json`).
+    * Track detail (`/v1/tracks/{trackId}` and `/v2/tracks/{trackId}`) exposes
+      `streamUrl` and `mediaToken` when the upstream provides them. Lyrics are
+      not exposed (use an external lyrics service such as LRCLIB).
+    * If the deployment sets `PROXY_API_KEY`, send it as
+      `Authorization: Bearer <key>` or `X-Api-Key: <key>`.
+    * This project is not affiliated with Deezer. Both upstream APIs are
+      undocumented and may change without notice.
+servers:
+  - url: /
+    description: This deployment
+  - url: http://localhost:8787
+    description: Local development (wrangler dev)
+tags:
+  - name: Search
+  - name: Tracks
+  - name: Albums
+  - name: Artists
+  - name: Playlists
+  - name: Podcasts
+  - name: Audiobooks
+  - name: Livestreams
+  - name: Charts
+  - name: Genres
+  - name: Legacy
+    description: Endpoints backed by the legacy gw-light.php API.
+  - name: Meta
+security:
+  - {}
+  - bearerAuth: []
+  - apiKeyAuth: []
+paths:
+  /healthz:
+    get:
+      tags: [Meta]
+      operationId: getHealth
+      summary: Liveness probe
+      description: Reports whether the Worker is running and whether its Deezer credentials are configured.
+      security: [{}]
+      responses:
+        "200":
+          description: The Worker is running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /v1/search:
+    get:
+      tags: [Legacy]
+      operationId: gwSearch
+      summary: Search Deezer's catalog (gw-light)
+      description: |
+        Searches tracks, albums, artists, playlists, podcasts, podcast episodes
+        and livestreams through `gw-light.php`. Only the sections selected
+        through `type` are present in the response.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: The search terms.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: type
+          in: query
+          description: Which section to search. `all` returns every section.
+          schema:
+            type: string
+            enum: [all, track, album, artist, playlist, podcast, episode, livestream]
+            default: all
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Search results.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GwSearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/tracks/{trackId}:
+    get:
+      tags: [Legacy]
+      operationId: gwGetTrack
+      summary: Get a track (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: The track.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/albums/{albumId}:
+    get:
+      tags: [Legacy]
+      operationId: gwGetAlbum
+      summary: Get an album (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      responses:
+        "200":
+          description: The album.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/albums/{albumId}/tracks:
+    get:
+      tags: [Legacy]
+      operationId: gwListAlbumTracks
+      summary: List an album's tracks (gw-light)
+      description: |
+        `after` is a numeric offset returned as `page.nextCursor` by this
+        endpoint.
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/artists/{artistId}:
+    get:
+      tags: [Legacy]
+      operationId: gwGetArtist
+      summary: Get an artist (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+      responses:
+        "200":
+          description: The artist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/artists/{artistId}/top-tracks:
+    get:
+      tags: [Legacy]
+      operationId: gwListArtistTopTracks
+      summary: List an artist's top tracks (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of top tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/artists/{artistId}/albums:
+    get:
+      tags: [Legacy]
+      operationId: gwListArtistAlbums
+      summary: List an artist's albums (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of albums.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/artists/{artistId}/related:
+    get:
+      tags: [Legacy]
+      operationId: gwListArtistRelated
+      summary: List related artists (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of related artists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/genres/{genreId}:
+    get:
+      tags: [Genres]
+      operationId: gwGetGenre
+      summary: Get a genre (gw-light)
+      description: gw-light exposes genre metadata only; there is no catalog listing per genre.
+      parameters:
+        - $ref: "#/components/parameters/GenreId"
+      responses:
+        "200":
+          description: The genre.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GwGenreResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/playlists/{playlistId}:
+    get:
+      tags: [Legacy]
+      operationId: gwGetPlaylist
+      summary: Get a playlist (gw-light)
+      parameters:
+        - $ref: "#/components/parameters/PlaylistId"
+      responses:
+        "200":
+          description: The playlist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GwPlaylistResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/playlists/{playlistId}/tracks:
+    get:
+      tags: [Legacy]
+      operationId: gwListPlaylistTracks
+      summary: List a playlist's tracks (gw-light)
+      description: |
+        `after` is a numeric offset returned as `page.nextCursor` by this
+        endpoint.
+      parameters:
+        - $ref: "#/components/parameters/PlaylistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/search:
+    get:
+      tags: [Search]
+      operationId: search
+      summary: Search Deezer's catalog
+      description: |
+        Searches tracks, albums, artists, playlists, podcasts, podcast episodes
+        and livestreams. Only the sections selected through `type` are present
+        in the response.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: The search terms.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: type
+          in: query
+          description: Which section to search. `all` returns every section.
+          schema:
+            type: string
+            enum: [all, track, album, artist, playlist, podcast, episode, livestream]
+            default: all
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Search results.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/charts:
+    get:
+      tags: [Charts]
+      operationId: getCharts
+      summary: Get charts
+      description: |
+        Without `country`, returns the worldwide track chart. With `country`,
+        returns that country's tracks, albums, artists and playlists.
+        Charts access may be restricted on some Deezer accounts.
+      parameters:
+        - name: country
+          in: query
+          required: false
+          description: Two-letter country code. Omit for worldwide.
+          schema:
+            type: string
+            pattern: "^[A-Za-z]{2}$"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Chart entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChartsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/tracks/{trackId}:
+    get:
+      tags: [Tracks]
+      operationId: getTrack
+      summary: Get a track
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: The track.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/tracks/{trackId}/related:
+    get:
+      tags: [Tracks]
+      operationId: listTrackRelated
+      summary: List tracks related to a track
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of related tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/albums/{albumId}:
+    get:
+      tags: [Albums]
+      operationId: getAlbum
+      summary: Get an album
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      responses:
+        "200":
+          description: The album.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/albums/{albumId}/tracks:
+    get:
+      tags: [Albums]
+      operationId: listAlbumTracks
+      summary: List an album's tracks
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/artists/{artistId}:
+    get:
+      tags: [Artists]
+      operationId: getArtist
+      summary: Get an artist
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+      responses:
+        "200":
+          description: The artist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/artists/{artistId}/top-tracks:
+    get:
+      tags: [Artists]
+      operationId: listArtistTopTracks
+      summary: List an artist's top tracks
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of top tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/artists/{artistId}/albums:
+    get:
+      tags: [Artists]
+      operationId: listArtistAlbums
+      summary: List an artist's albums
+      description: Albums, singles and EPs ordered by release date.
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of albums.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/artists/{artistId}/related:
+    get:
+      tags: [Artists]
+      operationId: listArtistRelated
+      summary: List related artists
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of related artists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/artists/{artistId}/mix:
+    get:
+      tags: [Artists]
+      operationId: getArtistMix
+      summary: Get an artist mix
+      description: A Deezer-generated mix of tracks for the artist. Not paginated.
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: The mix tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistMixResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/playlists/{playlistId}:
+    get:
+      tags: [Playlists]
+      operationId: getPlaylist
+      summary: Get a playlist
+      parameters:
+        - $ref: "#/components/parameters/PlaylistId"
+      responses:
+        "200":
+          description: The playlist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaylistResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/playlists/{playlistId}/tracks:
+    get:
+      tags: [Playlists]
+      operationId: listPlaylistTracks
+      summary: List a playlist's tracks
+      parameters:
+        - $ref: "#/components/parameters/PlaylistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/podcasts/{podcastId}:
+    get:
+      tags: [Podcasts]
+      operationId: getPodcast
+      summary: Get a podcast
+      parameters:
+        - $ref: "#/components/parameters/PodcastId"
+      responses:
+        "200":
+          description: The podcast.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PodcastResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/podcasts/{podcastId}/episodes:
+    get:
+      tags: [Podcasts]
+      operationId: listPodcastEpisodes
+      summary: List a podcast's episodes
+      parameters:
+        - $ref: "#/components/parameters/PodcastId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of episodes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PodcastEpisodeListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/podcast-episodes/{episodeId}:
+    get:
+      tags: [Podcasts]
+      operationId: getPodcastEpisode
+      summary: Get a podcast episode
+      parameters:
+        - $ref: "#/components/parameters/EpisodeId"
+      responses:
+        "200":
+          description: The episode.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PodcastEpisodeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/livestreams/{livestreamId}:
+    get:
+      tags: [Livestreams]
+      operationId: getLivestream
+      summary: Get a livestream
+      parameters:
+        - $ref: "#/components/parameters/LivestreamId"
+      responses:
+        "200":
+          description: The livestream.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LivestreamResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/audiobooks/{audiobookId}:
+    get:
+      tags: [Audiobooks]
+      operationId: getAudiobook
+      summary: Get an audiobook
+      parameters:
+        - $ref: "#/components/parameters/AudiobookId"
+      responses:
+        "200":
+          description: The audiobook.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudiobookResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/audiobooks/{audiobookId}/chapters:
+    get:
+      tags: [Audiobooks]
+      operationId: listAudiobookChapters
+      summary: List an audiobook's chapters
+      parameters:
+        - $ref: "#/components/parameters/AudiobookId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: A page of chapters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudiobookChapterListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/audiobook-chapters/{chapterId}:
+    get:
+      tags: [Audiobooks]
+      operationId: getAudiobookChapter
+      summary: Get an audiobook chapter
+      parameters:
+        - $ref: "#/components/parameters/ChapterId"
+      responses:
+        "200":
+          description: The chapter.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudiobookChapterResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Required only when the deployment sets `PROXY_API_KEY`.
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: Alternative to the bearer token. Required only when `PROXY_API_KEY` is set.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    After:
+      name: after
+      in: query
+      required: false
+      description: Opaque pagination cursor taken from `page.nextCursor`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+    TrackId:
+      name: trackId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    AlbumId:
+      name: albumId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    ArtistId:
+      name: artistId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    PlaylistId:
+      name: playlistId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    PodcastId:
+      name: podcastId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    EpisodeId:
+      name: episodeId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    LivestreamId:
+      name: livestreamId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    AudiobookId:
+      name: audiobookId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    ChapterId:
+      name: chapterId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    GenreId:
+      name: genreId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+  responses:
+    BadRequest:
+      description: The request was malformed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: The proxy API key is missing or invalid.
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge.
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: The requested Deezer resource does not exist.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Problem:
+      description: Any other error, including upstream failures and rate limiting.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+          examples: ["urn:deezer-pipe-proxy:error:not_found"]
+        title:
+          type: string
+          examples: ["Not Found"]
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+          examples: [404]
+        detail:
+          type: string
+        instance:
+          type: string
+          description: The request path.
+        code:
+          type: string
+          examples: ["not_found"]
+        requestId:
+          type: string
+          format: uuid
+    Page:
+      type: object
+      required: [hasNextPage, nextCursor]
+      properties:
+        hasNextPage:
+          type: boolean
+        nextCursor:
+          type: [string, "null"]
+          description: Pass to `after` to fetch the next page.
+    ChartTrack:
+      type: object
+      required: [position, variation, item]
+      properties:
+        position:
+          type: integer
+        variation:
+          type: integer
+        item:
+          $ref: "#/components/schemas/Track"
+    ChartAlbum:
+      type: object
+      required: [position, variation, item]
+      properties:
+        position:
+          type: integer
+        variation:
+          type: integer
+        item:
+          $ref: "#/components/schemas/Album"
+    ChartArtist:
+      type: object
+      required: [position, variation, item]
+      properties:
+        position:
+          type: integer
+        variation:
+          type: integer
+        item:
+          $ref: "#/components/schemas/Artist"
+    ChartPlaylist:
+      type: object
+      required: [position, variation, item]
+      properties:
+        position:
+          type: integer
+        variation:
+          type: integer
+        item:
+          $ref: "#/components/schemas/Playlist"
+    Charts:
+      type: object
+      properties:
+        tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChartTrack"
+        albums:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChartAlbum"
+        artists:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChartArtist"
+        playlists:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChartPlaylist"
+    ChartsResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/Charts"
+    NamedRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    Credit:
+      allOf:
+        - $ref: "#/components/schemas/NamedRef"
+        - type: object
+          required: [roles]
+          properties:
+            roles:
+              type: array
+              items:
+                type: string
+    AlbumRef:
+      type: object
+      required: [id, title, cover]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        cover:
+          type: [string, "null"]
+          format: uri
+    Track:
+      type: object
+      required:
+        [id, title, duration, explicit, isrc, trackNumber, diskNumber, artists, album]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        duration:
+          type: integer
+          description: Duration in seconds.
+        explicit:
+          type: boolean
+        isrc:
+          type: [string, "null"]
+        trackNumber:
+          type: [integer, "null"]
+        diskNumber:
+          type: [integer, "null"]
+        artists:
+          type: array
+          items:
+            $ref: "#/components/schemas/NamedRef"
+        album:
+          oneOf:
+            - $ref: "#/components/schemas/AlbumRef"
+            - type: "null"
+    TrackDetail:
+      allOf:
+        - $ref: "#/components/schemas/Track"
+        - type: object
+          required: [releaseDate, popularity, streamUrl, mediaToken]
+          properties:
+            releaseDate:
+              type: [string, "null"]
+              format: date
+            popularity:
+              type: [number, "null"]
+            bpm:
+              type: [number, "null"]
+            gain:
+              type: [number, "null"]
+            streamUrl:
+              type: [string, "null"]
+              format: uri
+              description: Stream URL for the track, when the upstream provides it.
+            mediaToken:
+              type: [string, "null"]
+              description: Media token for the track, when the upstream provides it.
+            contributors:
+              type: array
+              items:
+                $ref: "#/components/schemas/Credit"
+    Album:
+      type: object
+      required:
+        [id, title, type, cover, artists, releaseDate, explicit, isLive, isCompilation]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        type:
+          type: string
+          examples: [ALBUM]
+        cover:
+          type: [string, "null"]
+          format: uri
+        artists:
+          type: array
+          items:
+            $ref: "#/components/schemas/NamedRef"
+        releaseDate:
+          type: [string, "null"]
+          format: date
+        explicit:
+          type: boolean
+        isLive:
+          type: boolean
+        isCompilation:
+          type: boolean
+    AlbumDetail:
+      allOf:
+        - $ref: "#/components/schemas/Album"
+        - type: object
+          required: [duration, tracksCount, discsCount, fansCount, label, copyright]
+          properties:
+            duration:
+              type: integer
+              description: Duration in seconds.
+            tracksCount:
+              type: integer
+            discsCount:
+              type: integer
+            fansCount:
+              type: integer
+            label:
+              type: [string, "null"]
+            copyright:
+              type: [string, "null"]
+            contributors:
+              type: array
+              items:
+                $ref: "#/components/schemas/Credit"
+    Artist:
+      type: object
+      required: [id, name, picture, fansCount]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        picture:
+          type: [string, "null"]
+          format: uri
+        fansCount:
+          type: integer
+    ArtistDetail:
+      allOf:
+        - $ref: "#/components/schemas/Artist"
+        - type: object
+          required: [bio]
+          properties:
+            bio:
+              type: [string, "null"]
+    Playlist:
+      type: object
+      required:
+        - id
+        - title
+        - description
+        - picture
+        - trackCount
+        - duration
+        - fansCount
+        - owner
+        - lastModifiedAt
+        - isPrivate
+        - isCollaborative
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        picture:
+          type: [string, "null"]
+          format: uri
+        trackCount:
+          type: integer
+        duration:
+          type: integer
+          description: Estimated duration in seconds.
+        fansCount:
+          type: integer
+        owner:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - type: "null"
+        lastModifiedAt:
+          type: string
+        isPrivate:
+          type: boolean
+        isCollaborative:
+          type: boolean
+    SearchResult:
+      type: object
+      description: Only the sections requested through `type` are present.
+      properties:
+        tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+        albums:
+          type: array
+          items:
+            $ref: "#/components/schemas/Album"
+        artists:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artist"
+        playlists:
+          type: array
+          items:
+            $ref: "#/components/schemas/Playlist"
+        podcasts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Podcast"
+        episodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/PodcastEpisode"
+        livestreams:
+          type: array
+          items:
+            $ref: "#/components/schemas/Livestream"
+    SearchResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/SearchResult"
+    GwPlaylist:
+      type: object
+      required: [id, title, description, picture, trackCount, duration, owner]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        picture:
+          type: [string, "null"]
+          format: uri
+        trackCount:
+          type: integer
+        duration:
+          type: integer
+          description: Duration in seconds.
+        owner:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - type: "null"
+    GwSearchResult:
+      type: object
+      description: Only the sections requested through `type` are present.
+      properties:
+        tracks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+        albums:
+          type: array
+          items:
+            $ref: "#/components/schemas/Album"
+        artists:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artist"
+        playlists:
+          type: array
+          items:
+            $ref: "#/components/schemas/GwPlaylist"
+        podcasts:
+          type: array
+          items:
+            $ref: "#/components/schemas/GwPodcast"
+        episodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/GwEpisode"
+        livestreams:
+          type: array
+          items:
+            $ref: "#/components/schemas/GwLivestream"
+    GwSearchResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/GwSearchResult"
+    GwPlaylistResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/GwPlaylist"
+    TrackListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+        page:
+          $ref: "#/components/schemas/Page"
+    AlbumListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Album"
+        page:
+          $ref: "#/components/schemas/Page"
+    ArtistListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artist"
+        page:
+          $ref: "#/components/schemas/Page"
+    ArtistMixResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Track"
+    TrackResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/TrackDetail"
+    AlbumResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/AlbumDetail"
+    ArtistResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/ArtistDetail"
+    PlaylistResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/Playlist"
+    EntityRef:
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+    Podcast:
+      type: object
+      required: [id, title, cover, description, explicit, type]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        cover:
+          type: [string, "null"]
+          format: uri
+        description:
+          type: [string, "null"]
+        explicit:
+          type: boolean
+        type:
+          type: string
+          examples: [PODCAST]
+    PodcastEpisode:
+      type: object
+      required:
+        [id, title, description, duration, cover, releaseDate, publicationDate]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        duration:
+          type: integer
+          description: Duration in seconds.
+        cover:
+          type: [string, "null"]
+          format: uri
+        releaseDate:
+          type: string
+          description: ISO 8601 date or date-time.
+        publicationDate:
+          type: [string, "null"]
+          description: ISO 8601 date or date-time.
+    PodcastEpisodeDetail:
+      allOf:
+        - $ref: "#/components/schemas/PodcastEpisode"
+        - type: object
+          required: [podcast]
+          properties:
+            podcast:
+              oneOf:
+                - $ref: "#/components/schemas/EntityRef"
+                - type: "null"
+    Livestream:
+      type: object
+      required: [id, name, language, description, onStream, country, cover]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        language:
+          type: [string, "null"]
+        description:
+          type: [string, "null"]
+        onStream:
+          type: boolean
+        country:
+          type: [string, "null"]
+        cover:
+          type: [string, "null"]
+          format: uri
+    Audiobook:
+      type: object
+      required:
+        - id
+        - title
+        - upc
+        - cover
+        - description
+        - duration
+        - releaseDate
+        - explicit
+        - fansCount
+        - chaptersCount
+        - discsCount
+        - producerLine
+        - publisher
+        - authors
+        - narrators
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        upc:
+          type: [string, "null"]
+        cover:
+          type: [string, "null"]
+          format: uri
+        description:
+          type: [string, "null"]
+        duration:
+          type: integer
+          description: Duration in seconds.
+        releaseDate:
+          type: [string, "null"]
+          format: date
+        explicit:
+          type: boolean
+        fansCount:
+          type: integer
+        chaptersCount:
+          type: integer
+        discsCount:
+          type: integer
+        producerLine:
+          type: [string, "null"]
+        publisher:
+          type: [string, "null"]
+        authors:
+          type: array
+          items:
+            $ref: "#/components/schemas/NamedRef"
+        narrators:
+          type: array
+          items:
+            $ref: "#/components/schemas/NamedRef"
+    AudiobookChapter:
+      type: object
+      required: [id, title, isrc, duration, explicit, diskNumber, chapterPosition]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        isrc:
+          type: string
+        duration:
+          type: integer
+          description: Duration in seconds.
+        explicit:
+          type: boolean
+        diskNumber:
+          type: [integer, "null"]
+        chapterPosition:
+          type: [integer, "null"]
+    AudiobookChapterDetail:
+      allOf:
+        - $ref: "#/components/schemas/AudiobookChapter"
+        - type: object
+          required: [audiobook]
+          properties:
+            audiobook:
+              oneOf:
+                - $ref: "#/components/schemas/EntityRef"
+                - type: "null"
+    GwPodcast:
+      type: object
+      required: [id, title, description, picture, explicit]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        picture:
+          type: [string, "null"]
+          format: uri
+        explicit:
+          type: boolean
+    GwEpisode:
+      type: object
+      required: [id, title, description, duration, picture, publishedAt, podcast]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        duration:
+          type: integer
+        picture:
+          type: [string, "null"]
+          format: uri
+        publishedAt:
+          type: [string, "null"]
+        podcast:
+          oneOf:
+            - $ref: "#/components/schemas/NamedRef"
+            - type: "null"
+    GwLivestream:
+      type: object
+      required: [id, title, description, picture]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        picture:
+          type: [string, "null"]
+          format: uri
+    PodcastResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/Podcast"
+    PodcastEpisodeResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/PodcastEpisodeDetail"
+    LivestreamResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/Livestream"
+    AudiobookResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/Audiobook"
+    AudiobookChapterResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/AudiobookChapterDetail"
+    PodcastEpisodeListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PodcastEpisode"
+        page:
+          $ref: "#/components/schemas/Page"
+    AudiobookChapterListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AudiobookChapter"
+        page:
+          $ref: "#/components/schemas/Page"
+    GwGenre:
+      type: object
+      required: [id, name, picture]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        picture:
+          type: [string, "null"]
+          format: uri
+    GwGenreResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/GwGenre"
+    Health:
+      type: object
+      required: [status, upstream, credentialsConfigured, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        upstream:
+          type: string
+          format: uri
+        credentialsConfigured:
+          type: boolean
+        version:
+          type: string
