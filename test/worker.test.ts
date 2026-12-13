@@ -250,6 +250,16 @@ describe("proxy API key", () => {
     expect(response.headers.get("WWW-Authenticate")).toContain("Bearer");
   });
 
+  it("gates /streamz/ too when a key is configured", async () => {
+    const missing = await call("/streamz/3135556", {}, protectedEnv);
+    expect(missing.status).toBe(401);
+    const wrongQuery = await call("/streamz/3135556?apiKey=nope", {}, protectedEnv);
+    expect(wrongQuery.status).toBe(401);
+    // Correct key via query passes the gate (fails later at upstream stub, not 401)
+    const okQuery = await call("/streamz/3135556?apiKey=secret", {}, protectedEnv);
+    expect(okQuery.status).not.toBe(401);
+  });
+
   it("accepts a bearer key", async () => {
     stubUpstream(() =>
       jsonResponse({ data: { search: { results: { tracks: { edges: [] } } } } }),

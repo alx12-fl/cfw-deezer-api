@@ -831,10 +831,19 @@ paths:
         fixed-size span requests (each a separate invocation decrypting at
         most 512 KiB), keeping per-request CPU bounded on the Free tier
         regardless of file size or quality (MP3 or FLAC).
-        Outside /v1 and /v2 and not gated by PROXY_API_KEY, because native
-        players cannot attach auth headers to a stream URL.
+        Outside /v1 and /v2. When the deployment sets PROXY_API_KEY, this
+        route requires it like every other route — via Authorization Bearer,
+        X-Api-Key, or the `apiKey` query parameter (for native players that
+        cannot attach headers to a stream URL). Deployments without a
+        configured key leave this route open.
       parameters:
         - $ref: "#/components/parameters/TrackId"
+        - name: apiKey
+          in: query
+          required: false
+          description: Proxy API key, alternative to the Authorization/X-Api-Key headers for header-less media clients.
+          schema:
+            type: string
         - name: Range
           in: header
           required: false

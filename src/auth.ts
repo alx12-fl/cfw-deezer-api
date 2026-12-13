@@ -17,7 +17,7 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export function requireProxyKey(request: Request, env: Env): void {
+export function requireProxyKey(request: Request, env: Env, url?: URL): void {
   const expected = env.PROXY_API_KEY;
   if (expected === undefined || expected === "") {
     return;
@@ -25,7 +25,13 @@ export function requireProxyKey(request: Request, env: Env): void {
 
   const authorization = request.headers.get("Authorization");
   const bearer = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-  const provided = bearer ?? request.headers.get("X-Api-Key");
+  // `?apiKey=` exists for clients that cannot set headers on media requests
+  // (native players given a bare streamUrl, e.g. 8SPINE modules).
+  const provided =
+    bearer ??
+    request.headers.get("X-Api-Key") ??
+    url?.searchParams.get("apiKey") ??
+    undefined;
 
   if (provided === null || provided === undefined || !constantTimeEqual(provided, expected)) {
     throw unauthorized("A valid proxy API key is required.");

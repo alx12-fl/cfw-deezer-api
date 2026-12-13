@@ -134,7 +134,7 @@ async function fetchCdn(url: string, rangeHeader: string | null): Promise<Respon
  * PROXY_API_KEY: native players cannot attach headers to a streamUrl.
  */
 export async function streamzHandler(context: RequestContext): Promise<Response> {
-  const { request, env, params, ctx } = context;
+  const { request, env, params, ctx, url } = context;
   const trackId = params.trackId!;
   if (!ID_PATTERN.test(trackId)) {
     throw new ApiError(400, "invalid_request", { detail: "Invalid trackId." });
@@ -204,9 +204,17 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
       const chunkedEnd = Math.min(spanEnd, totalSize - 1);
       const self = env.SELF;
       const fetchChunk: ChunkFetcher = async (chunkStart, chunkEnd) => {
-        const res = await self.fetch(new Request(`https://self/streamz/${trackId}`, {
-          headers: { Range: `bytes=${chunkStart}-${chunkEnd}` },
-        }));
+        // Forward the caller's proxy credential (header and/or ?apiKey=) so
+        // internal span requests pass the same gate as external ones.
+        const chunkHeaders: Record<string, string> = { Range: `bytes=${chunkStart}-${chunkEnd}` };
+        const authz = request.headers.get("Authorization");
+        if (authz !== null) chunkHeaders.Authorization = authz;
+        const apiKeyHeader = request.headers.get("X-Api-Key");
+        if (apiKeyHeader !== null) chunkHeaders["X-Api-Key"] = apiKeyHeader;
+        const apiKeyQuery = url.searchParams.get("apiKey");
+        const chunkUrl = `https://self/streamz/${trackId}` +
+          (apiKeyQuery !== null ? `?apiKey=${encodeURIComponent(apiKeyQuery)}` : "");
+        const res = await self.fetch(new Request(chunkUrl, { headers: chunkHeaders }));
         if (res.status !== 206) {
           throw new ApiError(502, "upstream_error", {
             detail: `Internal streamz chunk request returned ${res.status}.`,

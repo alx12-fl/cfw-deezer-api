@@ -81,13 +81,16 @@ export default {
       }
 
       // /streamz/:trackId — decrypting audio proxy. Handled outside the
-      // versioned route table and without PROXY_API_KEY: native players
-      // cannot attach auth headers to a streamUrl.
+      // versioned route table. When PROXY_API_KEY is configured it is
+      // required here too (Bearer / X-Api-Key / ?apiKey= for header-less
+      // native players); when unset, the route stays open as before. The
+      // check runs before the handler so edge-cache hits cannot bypass it.
       const streamzMatch = STREAMZ_PATTERN.exec(url.pathname);
       if (streamzMatch !== null) {
         if (request.method !== "GET" && request.method !== "HEAD") {
           throw methodNotAllowed(["GET", "HEAD", "OPTIONS"]);
         }
+        requireProxyKey(request, env, url);
         return finalize(
           await streamzHandler({ request, env, url, params: { trackId: streamzMatch[1]! }, ctx }),
           env,
