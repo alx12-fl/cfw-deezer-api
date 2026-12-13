@@ -164,7 +164,8 @@ describe("assembleChunkedBody", () => {
     expect(first.done).toBe(false);
     await reader.cancel();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(fetches).toBe(1);
+    // Current span + its one-span lookahead prefetch; nothing further.
+    expect(fetches).toBe(2);
   });
 });
 

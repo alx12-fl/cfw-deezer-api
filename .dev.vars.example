@@ -1,0 +1,15 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+#
+# Deezer ARL cookie value. This is a credential for a Deezer account:
+# treat it like a password. Get it from your browser after logging in
+# to deezer.com (cookie named "arl"). Never paste a real value into
+# this example file or commit it anywhere.
+DEEZER_ARL=paste-your-arl-here
+
+# Optional. When set, every /v1 and /v2 request (and /streamz/) must
+# send this key as `Authorization: Bearer <key>` or `X-Api-Key: <key>`
+# (players that cannot set headers may use ?apiKey=<key> on /streamz/).
+# PROXY_API_KEY=generate-a-long-random-string
+
+# Optional CORS origin. Defaults to "*".
+CORS_ORIGIN=*

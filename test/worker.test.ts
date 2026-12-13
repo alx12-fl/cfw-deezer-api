@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetTokenCacheForTests } from "../src/deezer/auth";
 import type { Env } from "../src/env";
 import { resetGwTokenCacheForTests } from "../src/gw/client";
+import { resetStreamUrlCacheForTests } from "../src/handlers/tracks";
 import worker from "../src/index";
 
 const executionContext = {
@@ -116,6 +117,7 @@ async function call(
 beforeEach(() => {
   resetTokenCacheForTests();
   resetGwTokenCacheForTests();
+  resetStreamUrlCacheForTests();
 });
 
 afterEach(() => {
@@ -238,6 +240,49 @@ describe("validation and routing", () => {
     expect(response.status).toBe(204);
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
     expect(response.headers.get("Access-Control-Allow-Methods")).toContain("GET");
+  });
+});
+
+describe("GET /streamz/ upstream failure mapping", () => {
+  const trackPipe = () =>
+    jsonResponse({
+      data: {
+        track: {
+          id: "123",
+          title: "Song",
+          duration: 200,
+          isExplicit: false,
+          ISRC: null,
+          media: { token: { payload: "pipe-token-123" } },
+          diskInfo: { diskNumber: 1, trackNumber: 1 },
+          album: null,
+          contributors: { edges: [] },
+          releaseDate: null,
+          popularity: null,
+        },
+      },
+    });
+
+  it("maps a CDN network failure on a closed-range probe to 502, not 500", async () => {
+    // stubUpstream throws for any cdn.example.com fetch, simulating a CDN
+    // network failure (DNS/TLS/reset) on Deezer's side.
+    stubUpstream(trackPipe);
+
+    const response = await call("/streamz/1812166782", {
+      headers: { Range: "bytes=0-1" },
+    });
+    expect(response.status).toBe(502);
+    expect(response.headers.get("Content-Type")).toContain("application/problem+json");
+    const body = (await response.json()) as { code: string; status: number };
+    expect(body).toMatchObject({ code: "upstream_error", status: 502 });
+  });
+
+  it("maps a CDN network failure on HEAD to 502, not 500", async () => {
+    stubUpstream(trackPipe);
+
+    const response = await call("/streamz/1812166782", { method: "HEAD" });
+    expect(response.status).toBe(502);
+    expect(response.headers.get("Content-Type")).toContain("application/problem+json");
   });
 });
 

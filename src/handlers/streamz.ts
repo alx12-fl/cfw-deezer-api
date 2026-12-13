@@ -20,9 +20,12 @@ export const STREAMZ_DIRECT_LIMIT = 1024 * 1024;
 export type ChunkFetcher = (start: number, end: number) => Promise<Uint8Array>;
 
 /**
- * Pull-based stream assembling [start, end] from sequential span fetches.
- * Fetches happen one span at a time, only when downstream wants data
- * (backpressure), and a cancelled downstream stops further span fetches.
+ * Pull-based stream assembling [start, end] from sequential span fetches,
+ * with a one-span lookahead: while the current span is being consumed the
+ * next span is already in flight, so span boundaries never wait on a fresh
+ * upstream round-trip. First fetch still happens lazily on first pull, and
+ * a cancelled downstream stops further span fetches (an already-prefetched
+ * span may complete but is discarded).
  * Exported for tests; the handler wires it to the SELF binding.
  */
 export function assembleChunkedBody(
@@ -33,15 +36,27 @@ export function assembleChunkedBody(
 ): ReadableStream<Uint8Array> {
   let offset = start;
   let cancelled = false;
+  let prefetched: Promise<Uint8Array> | null = null;
+  const spanEnd = (spanStart: number): number => Math.min(spanStart + chunkSize - 1, end);
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (cancelled || offset > end) {
         controller.close();
         return;
       }
-      const chunkEnd = Math.min(offset + chunkSize - 1, end);
+      const chunkEnd = spanEnd(offset);
       try {
-        const data = await fetchChunk(offset, chunkEnd);
+        const pending = prefetched ?? fetchChunk(offset, chunkEnd);
+        prefetched = null;
+        // Prefetch the following span now; it resolves while downstream
+        // consumes this one. The catch guard avoids an unhandled rejection
+        // if the stream is cancelled before the lookahead is awaited.
+        const nextStart = chunkEnd + 1;
+        if (nextStart <= end) {
+          prefetched = fetchChunk(nextStart, spanEnd(nextStart));
+          prefetched.catch(() => {});
+        }
+        const data = await pending;
         if (cancelled) return;
         if (data.length !== chunkEnd - offset + 1) {
           controller.error(new Error(`Chunk ${offset}-${chunkEnd} returned ${data.length} bytes`));
@@ -61,7 +76,12 @@ export function assembleChunkedBody(
 }
 
 function mediaContentType(url: string): string {
-  const path = new URL(url).pathname.toLowerCase();
+  let path: string;
+  try {
+    path = new URL(url).pathname.toLowerCase();
+  } catch {
+    return "audio/mpeg";
+  }
   if (path.endsWith(".flac")) return "audio/flac";
   if (path.endsWith(".mp4") || path.endsWith(".m4a")) return "audio/mp4";
   if (path.endsWith(".ogg")) return "audio/ogg";
@@ -112,10 +132,45 @@ function parseContentRange(header: string | null): { start: number; end: number;
   };
 }
 
-async function fetchCdn(url: string, rangeHeader: string | null): Promise<Response> {
+async function fetchCdn(
+  url: string,
+  rangeHeader: string | null,
+  timeoutMs?: number,
+): Promise<Response> {
   const headers: Record<string, string> = {};
   if (rangeHeader !== null) headers.Range = rangeHeader;
-  return fetch(url, { headers, cf: { cacheTtlByStatus: { "200-299": 300 } } });
+  try {
+    return await fetch(url, {
+      headers,
+      ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+      cf: { cacheTtlByStatus: { "200-299": 300 } },
+    });
+  } catch (cause) {
+    // A CDN network failure must surface as a structured 502, never a raw
+    // TypeError that falls through to the 500 internal_error fallback.
+    const error = new ApiError(502, "upstream_error", {
+      detail: "Could not reach Deezer's CDN for the requested media.",
+    });
+    (error as { cause?: unknown }).cause = cause;
+    throw error;
+  }
+}
+
+const PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * Reads the total file size from a one-byte CDN probe. Returns null when the
+ * CDN response carries no usable size. Network failures throw the 502 from
+ * fetchCdn (the main fetch would fail the same way).
+ */
+async function probeTotalSize(streamUrl: string): Promise<number | null> {
+  const probe = await fetchCdn(streamUrl, "bytes=0-0", PROBE_TIMEOUT_MS);
+  await probe.body?.cancel().catch(() => {});
+  if (probe.status !== 200 && probe.status !== 206) return null;
+  const total =
+    parseContentRange(probe.headers.get("Content-Range"))?.total ??
+    Number(probe.headers.get("Content-Length") ?? NaN);
+  return Number.isFinite(total) ? total : null;
 }
 
 /**
@@ -146,23 +201,25 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
   // pass the decrypted bytes are served from cache with zero crypto CPU.
   const cache = typeof caches !== "undefined" ? caches.default : undefined;
   if (!isHead && range === null && cache !== undefined) {
-    const hit = await cache.match(request);
-    if (hit !== undefined) return hit;
+    try {
+      const hit = await cache.match(request);
+      if (hit !== undefined) return hit;
+    } catch {
+      // A Cache API failure is a miss, not a request failure.
+    }
   }
 
   const streamUrl = await resolveTrackStreamUrl(env, trackId);
   const contentType = mediaContentType(streamUrl);
 
   if (isHead) {
-    const head = await fetchCdn(streamUrl, "bytes=0-0");
-    const total = parseContentRange(head.headers.get("Content-Range"))?.total
-      ?? Number(head.headers.get("Content-Length") ?? NaN);
+    const total = await probeTotalSize(streamUrl);
     const headers = new Headers({
       "Content-Type": contentType,
       "Accept-Ranges": "bytes",
       "Cache-Control": "public, max-age=3600",
     });
-    if (Number.isFinite(total)) headers.set("Content-Length", String(total));
+    if (total !== null) headers.set("Content-Length", String(total));
     return new Response(null, { headers });
   }
 
@@ -170,8 +227,7 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
   let effective = range;
   let totalSize: number | null = null;
   if (range !== null && range.start === -1) {
-    const probe = await fetchCdn(streamUrl, "bytes=0-0");
-    totalSize = parseContentRange(probe.headers.get("Content-Range"))?.total ?? null;
+    totalSize = await probeTotalSize(streamUrl);
     if (totalSize === null) {
       throw new ApiError(416, "range_not_satisfiable", { detail: "Cannot resolve suffix range." });
     }
@@ -188,10 +244,7 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
   const wantsChunked = effective === null || effective.end === null || spanLength > STREAMZ_DIRECT_LIMIT;
   if (wantsChunked && env.SELF !== undefined) {
     if (totalSize === null) {
-      const probe = await fetchCdn(streamUrl, "bytes=0-0");
-      totalSize = parseContentRange(probe.headers.get("Content-Range"))?.total
-        ?? Number(probe.headers.get("Content-Length") ?? NaN);
-      if (!Number.isFinite(totalSize)) totalSize = null;
+      totalSize = await probeTotalSize(streamUrl);
     }
     if (totalSize !== null) {
       if (spanStart > totalSize - 1) {
@@ -214,7 +267,16 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
         const apiKeyQuery = url.searchParams.get("apiKey");
         const chunkUrl = `https://self/streamz/${trackId}` +
           (apiKeyQuery !== null ? `?apiKey=${encodeURIComponent(apiKeyQuery)}` : "");
-        const res = await self.fetch(new Request(chunkUrl, { headers: chunkHeaders }));
+        let res: Response;
+        try {
+          res = await self.fetch(new Request(chunkUrl, { headers: chunkHeaders }));
+        } catch (cause) {
+          const error = new ApiError(502, "upstream_error", {
+            detail: "Internal streamz chunk request could not be completed.",
+          });
+          (error as { cause?: unknown }).cause = cause;
+          throw error;
+        }
         if (res.status !== 206) {
           throw new ApiError(502, "upstream_error", {
             detail: `Internal streamz chunk request returned ${res.status}.`,
@@ -235,14 +297,22 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
       headers.set("Cache-Control", "public, max-age=3600");
       const body = assembleChunkedBody(fetchChunk, spanStart, chunkedEnd);
       const response = new Response(body, { status: 200, headers });
-      if (cache !== undefined && ctx !== undefined) {
-        const [forClient, forCache] = response.body!.tee();
-        ctx.waitUntil(cache.put(request, new Response(forCache, { headers })));
+      if (cache !== undefined && ctx !== undefined && response.body !== null) {
+        const [forClient, forCache] = response.body.tee();
+        ctx.waitUntil(
+          cache.put(request, new Response(forCache, { headers })).catch(() => {}),
+        );
         return new Response(forClient, { status: 200, headers });
       }
       return response;
     }
     // Total size unknown: fall through to the direct streaming path.
+  }
+
+  // Closed ranges need the total up front too, so the 206 carries a real
+  // Content-Range + Content-Length (e.g. AVPlayer's "bytes=0-1" probe).
+  if (totalSize === null && effective !== null && effective.end !== null) {
+    totalSize = await probeTotalSize(streamUrl);
   }
 
   const alignedStart = effective === null ? 0 : Math.floor(effective.start / DEEZER_CHUNK_SIZE) * DEEZER_CHUNK_SIZE;
@@ -334,9 +404,11 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
   headers.set("Cache-Control", "public, max-age=3600");
 
   const response = new Response(body, { status: 200, headers });
-  if (cache !== undefined && body !== null && ctx !== undefined) {
-    const [forClient, forCache] = response.body!.tee();
-    ctx.waitUntil(cache.put(request, new Response(forCache, { headers })));
+  if (cache !== undefined && body !== null && ctx !== undefined && response.body !== null) {
+    const [forClient, forCache] = response.body.tee();
+    ctx.waitUntil(
+      cache.put(request, new Response(forCache, { headers })).catch(() => {}),
+    );
     return new Response(forClient, { status: 200, headers });
   }
   return response;
