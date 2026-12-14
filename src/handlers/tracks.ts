@@ -1,11 +1,13 @@
 import type { RequestContext } from "../context";
 import { pipeQuery } from "../deezer/client";
-import { DeezerError } from "../deezer/errors";
+import { DeezerError, DeezerHttpError } from "../deezer/errors";
 import { mapConnection, mapTrack, mapTrackDetail, type Connection, type TrackNode } from "../deezer/mappers";
 import { TRACK_QUERY, TRACK_RELATED_QUERY } from "../deezer/operations";
+import type { Env } from "../env";
+import { gwCall, resolveMediaUrl } from "../gw/client";
+import { mapGwTrackDetail, type GwTrackNode } from "../gw/mappers";
 import { ApiError, json, notFound } from "../http";
 import { parseAfter, parseLimit, pathId } from "../params";
-import { resolveMediaUrl } from "../gw/client";
 
 interface TrackData {
   track: TrackNode | null;
@@ -33,15 +35,50 @@ const STREAM_URL_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_CACHED_STREAM_URLS = 64;
 const streamUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
-/** Clears the resolved-stream-URL cache. Exposed for tests. */
+/**
+ * After the v2 (Pipe) source is rate limited, skip it for a short while so
+ * subsequent /streamz/ requests go straight to the v1 (gw-light) source
+ * instead of paying a failed upstream call first.
+ */
+const V2_BACKOFF_MS = 60_000;
+let v2BackoffUntil = 0;
+
+/** Clears the resolved-stream-URL cache and the v2 backoff. Exposed for tests. */
 export function resetStreamUrlCacheForTests(): void {
   streamUrlCache.clear();
+  v2BackoffUntil = 0;
+}
+
+/** v2 media-token source: Pipe GraphQL track query (pipe.deezer.com). */
+async function pipeMediaToken(env: Env, trackId: string): Promise<string | null> {
+  const data = await pipeQuery<TrackData>(env, TRACK_QUERY, { id: trackId });
+  if (data.track === null) return null;
+  return mapTrackDetail(data.track).mediaToken;
+}
+
+/** v1 media-token source: gw-light song.getData (www.deezer.com). */
+async function gwMediaToken(env: Env, trackId: string): Promise<string | null> {
+  const node = await gwCall<GwTrackNode>(env, "song.getData", { SNG_ID: trackId });
+  if (node === null || node === undefined) return null;
+  return mapGwTrackDetail(node)?.mediaToken ?? null;
+}
+
+function isRateLimited(error: unknown): boolean {
+  if (error instanceof DeezerHttpError) return error.status === 429;
+  if (error instanceof Error) return /rate.?limit|too many requests/i.test(error.message);
+  return false;
 }
 
 /**
  * Resolves the signed Deezer CDN URL for a track, or throws 404.
+ *
+ * The media token is looked up on the v2 (Pipe GraphQL) upstream first and
+ * falls back to the v1 (gw-light song.getData) upstream when v2 is
+ * unavailable or rate limited — the two upstreams rate limit independently,
+ * so the fallback keeps /streamz/ serving audio during v2 throttling.
+ *
  * Cached per isolate (10 min; signed URLs outlive this by hours) because
- * /streamz/ span requests would otherwise re-run the Pipe query + media
+ * /streamz/ span requests would otherwise re-run the token lookup + media
  * get_url round-trips for every 512KB span. Exposed for tests via
  * resetStreamUrlCacheForTests.
  */
@@ -57,21 +94,60 @@ export async function resolveTrackStreamUrl(
   }
 
   try {
-    const data = await pipeQuery<TrackData>(env, TRACK_QUERY, { id: trackId });
-    if (data.track === null) {
-      throw notFound("Track", trackId);
-    }
-    const detail = mapTrackDetail(data.track);
-    const streamUrl = detail.mediaToken ? await resolveMediaUrl(env, detail.mediaToken) : null;
-    if (streamUrl === null) {
-      throw notFound("Track stream", trackId);
+    const v2Available = Date.now() >= v2BackoffUntil;
+    const sources: Array<{ resolve: (env: Env, id: string) => Promise<string | null>; isV2: boolean }> =
+      v2Available
+        ? [
+            { resolve: pipeMediaToken, isV2: true },
+            { resolve: gwMediaToken, isV2: false },
+          ]
+        : [{ resolve: gwMediaToken, isV2: false }];
+
+    let firstError: unknown;
+    let tokenFound = false;
+
+    for (const source of sources) {
+      let token: string | null;
+      try {
+        token = await source.resolve(env, trackId);
+      } catch (error) {
+        if (source.isV2 && isRateLimited(error)) {
+          v2BackoffUntil = Date.now() + V2_BACKOFF_MS;
+        }
+        firstError ??= error;
+        continue;
+      }
+
+      if (token === null) continue;
+      tokenFound = true;
+
+      let url: string | null;
+      try {
+        url = await resolveMediaUrl(env, token);
+      } catch (error) {
+        firstError ??= error;
+        continue;
+      }
+      if (url === null) continue;
+
+      streamUrlCache.set(trackId, { url, expiresAt: Date.now() + STREAM_URL_CACHE_TTL_MS });
+      while (streamUrlCache.size > MAX_CACHED_STREAM_URLS) {
+        streamUrlCache.delete(streamUrlCache.keys().next().value!);
+      }
+      return url;
     }
 
-    streamUrlCache.set(trackId, { url: streamUrl, expiresAt: Date.now() + STREAM_URL_CACHE_TTL_MS });
-    while (streamUrlCache.size > MAX_CACHED_STREAM_URLS) {
-      streamUrlCache.delete(streamUrlCache.keys().next().value!);
+    // A token was found but no playable URL came back: the media endpoint
+    // failed, which is an upstream problem rather than a missing track.
+    if (tokenFound) {
+      throw new ApiError(502, "upstream_error", {
+        detail: "Deezer's media endpoint did not return a playable URL.",
+      });
     }
-    return streamUrl;
+    if (firstError !== undefined) {
+      throw firstError;
+    }
+    throw notFound("Track", trackId);
   } catch (error) {
     // Typed upstream errors (incl. GwApiError via DeezerError) and ApiErrors
     // keep their mapped status; anything else is an unexpected upstream

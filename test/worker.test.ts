@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetTokenCacheForTests } from "../src/deezer/auth";
 import type { Env } from "../src/env";
 import { resetGwTokenCacheForTests } from "../src/gw/client";
-import { resetStreamUrlCacheForTests } from "../src/handlers/tracks";
+import { resetStreamUrlCacheForTests, resolveTrackStreamUrl } from "../src/handlers/tracks";
 import worker from "../src/index";
 
 const executionContext = {
@@ -286,6 +286,153 @@ describe("GET /streamz/ upstream failure mapping", () => {
   });
 });
 
+describe("/streamz/ media-token fallback (v2 -> v1)", () => {
+  function stubStreamzUpstream(options: {
+    pipe: () => Response;
+    songGetData?: () => Response;
+  }): ReturnType<typeof vi.fn> {
+    const jwt = makeJwt();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://auth.deezer.com/")) {
+        return new Response(JSON.stringify({ jwt }), {
+          status: 200,
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+      if (url === "https://pipe.deezer.com/api") {
+        return options.pipe();
+      }
+      if (url.startsWith("https://media.deezer.com/")) {
+        return jsonResponse({
+          data: [{ media: [{ sources: [{ url: "https://cdn.example.com/stream/123" }] }] }],
+        });
+      }
+      if (url.startsWith("https://www.deezer.com/")) {
+        const gwUrl = new URL(url);
+        if (gwUrl.searchParams.get("method") === "deezer.getUserData") {
+          return jsonResponse({
+            error: [],
+            results: {
+              checkForm: "csrf-token",
+              USER: { USER_ID: 1, OPTIONS: { license_token: "license-token" } },
+            },
+          });
+        }
+        if (gwUrl.searchParams.get("method") === "song.getData") {
+          return (
+            options.songGetData?.() ??
+            jsonResponse({
+              error: [],
+              results: { SNG_ID: "123", SNG_TITLE: "Song", TRACK_TOKEN: "gw-token-123" },
+            })
+          );
+        }
+        return jsonResponse({ error: [], results: null });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  const pipeTrack = () =>
+    jsonResponse({
+      data: {
+        track: {
+          id: "123",
+          title: "Song",
+          duration: 200,
+          isExplicit: false,
+          ISRC: null,
+          media: { token: { payload: "pipe-token-123" } },
+          diskInfo: { diskNumber: 1, trackNumber: 1 },
+          album: null,
+          contributors: { edges: [] },
+          releaseDate: null,
+          popularity: null,
+        },
+      },
+    });
+
+  function calledUrls(mock: ReturnType<typeof vi.fn>): string[] {
+    return mock.mock.calls.map((call) =>
+      typeof call[0] === "string"
+        ? call[0]
+        : call[0] instanceof URL
+          ? call[0].toString()
+          : call[0].url,
+    );
+  }
+
+  it("uses the v2 (Pipe) source when it is healthy", async () => {
+    const fetchMock = stubStreamzUpstream({ pipe: pipeTrack });
+
+    const url = await resolveTrackStreamUrl(env, "123");
+    expect(url).toBe("https://cdn.example.com/stream/123");
+
+    const urls = calledUrls(fetchMock);
+    expect(urls.some((entry) => entry.includes("method=song.getData"))).toBe(false);
+  });
+
+  it("falls back to the v1 (gw-light) source when v2 is rate limited", async () => {
+    const fetchMock = stubStreamzUpstream({
+      pipe: () => new Response("rate limited", { status: 429 }),
+    });
+
+    const url = await resolveTrackStreamUrl(env, "123");
+    expect(url).toBe("https://cdn.example.com/stream/123");
+
+    const urls = calledUrls(fetchMock);
+    expect(urls.some((entry) => entry.includes("method=song.getData"))).toBe(true);
+  });
+
+  it("skips v2 entirely while it is rate limited (circuit breaker)", async () => {
+    const fetchMock = stubStreamzUpstream({
+      pipe: () => new Response("rate limited", { status: 429 }),
+    });
+
+    await resolveTrackStreamUrl(env, "123");
+    const pipeCallsAfterFirst = calledUrls(fetchMock).filter((entry) =>
+      entry.includes("pipe.deezer.com"),
+    ).length;
+    expect(pipeCallsAfterFirst).toBe(1);
+
+    // Second track: v2 is in backoff, so Pipe is not called again.
+    await resolveTrackStreamUrl(env, "456");
+    const pipeCallsAfterSecond = calledUrls(fetchMock).filter((entry) =>
+      entry.includes("pipe.deezer.com"),
+    ).length;
+    expect(pipeCallsAfterSecond).toBe(1);
+  });
+
+  it("surfaces the v2 rate limit when the v1 fallback also fails", async () => {
+    stubStreamzUpstream({
+      pipe: () => new Response("rate limited", { status: 429 }),
+      songGetData: () => jsonResponse({ error: { DATA_ERROR: "No song data" }, results: null }),
+    });
+
+    const response = await call("/streamz/123");
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Content-Type")).toContain("application/problem+json");
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("upstream_rate_limited");
+  });
+
+  it("returns 404 when neither source knows the track", async () => {
+    stubStreamzUpstream({
+      pipe: () => jsonResponse({ data: { track: null } }),
+      songGetData: () => jsonResponse({ error: { DATA_ERROR: "No song data" }, results: null }),
+    });
+
+    const response = await call("/streamz/999");
+    expect(response.status).toBe(404);
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("not_found");
+  });
+});
+
 describe("proxy API key", () => {
   const protectedEnv: Env = { ...env, PROXY_API_KEY: "secret" };
 
@@ -296,6 +443,9 @@ describe("proxy API key", () => {
   });
 
   it("gates /streamz/ too when a key is configured", async () => {
+    // Stub the upstream so the authorised request fails fast (no 401) instead
+    // of reaching the real Deezer endpoints.
+    stubUpstream(() => jsonResponse({ data: { track: null } }));
     const missing = await call("/streamz/3135556", {}, protectedEnv);
     expect(missing.status).toBe(401);
     const wrongQuery = await call("/streamz/3135556?apiKey=nope", {}, protectedEnv);

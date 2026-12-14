@@ -61,6 +61,19 @@ A metadata-only REST API in front of two Deezer upstreams, running on
 | ------ | ----------- | ----------- |
 | GET    | `/healthz`  | `getHealth` |
 
+### `/streamz` — decrypted audio
+
+| Method       | Path                  | Operation             |
+| ------------ | --------------------- | --------------------- |
+| GET, HEAD    | `/streamz/{trackId}`  | `streamTrack`         |
+
+Streams the track audio with Deezer's chunk encryption removed. The media
+token is looked up on the **v2 (Pipe)** upstream first and falls back to the
+**v1 (gw-light `song.getData`)** upstream when v2 is unavailable or rate
+limited — the two upstreams throttle independently, so audio keeps serving
+during v2 throttling. After a v2 rate limit the v2 lookup is skipped for 60s
+so requests go straight to v1.
+
 List endpoints accept `limit` (1-100, default 25) and `after` (the
 `page.nextCursor` from the previous response). For `/v1` list endpoints `after`
 is a numeric offset; for `/v2` it is an opaque Pipe cursor.

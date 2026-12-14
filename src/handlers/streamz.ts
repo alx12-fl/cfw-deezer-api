@@ -309,11 +309,10 @@ export async function streamzHandler(context: RequestContext): Promise<Response>
     // Total size unknown: fall through to the direct streaming path.
   }
 
-  // Closed ranges need the total up front too, so the 206 carries a real
-  // Content-Range + Content-Length (e.g. AVPlayer's "bytes=0-1" probe).
-  if (totalSize === null && effective !== null && effective.end !== null) {
-    totalSize = await probeTotalSize(streamUrl);
-  }
+  // No extra size probe here: the CDN's own 206 carries
+  // `Content-Range: bytes start-end/total`, so the total is taken from the
+  // upstream response below. Probing first would double the number of CDN
+  // round-trips for every range request (and for every internal span).
 
   const alignedStart = effective === null ? 0 : Math.floor(effective.start / DEEZER_CHUNK_SIZE) * DEEZER_CHUNK_SIZE;
   const requestedEnd = effective?.end ?? null;
