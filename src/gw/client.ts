@@ -33,14 +33,39 @@ interface GwSession {
   expiresAt: number;
 }
 
+/**
+ * The gw-light session (CSRF token + the session cookies it is bound to) is
+ * account-scoped, so it is shared through the Cache API like the Pipe JWT:
+ * a cold isolate reuses its neighbours' session instead of paying another
+ * `deezer.getUserData` round trip (~200 ms) against a rate-limited edge.
+ */
+const SHARED_SESSION_KEY = "https://internal.deezer-proxy/gw-session";
+const SHARED_SESSION_TTL_SECONDS = 600;
+
+/**
+ * A session this close to its expiry is refreshed in the background, so a
+ * request never has to wait for the `deezer.getUserData` round trip.
+ */
+const SESSION_REFRESH_MARGIN_MS = 60_000;
+
+interface SharedGwSession {
+  value: string;
+  licenseToken: string | null;
+  offer: GwOffer;
+  cookies: Record<string, string>;
+  expiresAt: number;
+}
+
 let cachedCheckForm: GwSession | undefined;
 let pendingCheckForm: Promise<GwSession> | undefined;
+let pendingRefresh: Promise<void> | undefined;
 const sessionCookies = new Map<string, string>();
 
 /** Clears the per-isolate gw-light session cache. Exposed for tests. */
 export function resetGwTokenCacheForTests(): void {
   cachedCheckForm = undefined;
   pendingCheckForm = undefined;
+  pendingRefresh = undefined;
   sessionCookies.clear();
 }
 
@@ -252,29 +277,143 @@ export function offerGrantsLyrics(offer: GwOffer): boolean {
   return !/free/i.test(offer.name);
 }
 
+/**
+ * Returns the gw-light session, fetching it when it is missing.
+ *
+ * The session is kept warm on purpose: `deezer.getUserData` costs a full
+ * upstream round trip (~200-600 ms from the edge), and every other gw-light
+ * call needs its CSRF token. A session that is about to expire is therefore
+ * refreshed in the background instead of on the request path, so an uncached
+ * request never pays for the session round trip.
+ */
 async function getSession(env: Env, forceRefresh: boolean): Promise<GwSession> {
   if (forceRefresh) {
     cachedCheckForm = undefined;
     sessionCookies.clear();
   }
   if (cachedCheckForm !== undefined && cachedCheckForm.expiresAt > Date.now()) {
+    if (cachedCheckForm.expiresAt - Date.now() < SESSION_REFRESH_MARGIN_MS) {
+      void refreshSessionAhead(env);
+    }
     return cachedCheckForm;
+  }
+
+  if (!forceRefresh) {
+    const shared = await readSharedSession();
+    if (shared !== undefined) {
+      cachedCheckForm = shared;
+      return shared;
+    }
   }
 
   pendingCheckForm ??= fetchCheckForm(env).finally(() => {
     pendingCheckForm = undefined;
   });
 
-  return pendingCheckForm;
+  const session = await pendingCheckForm;
+  void writeSharedSession(session);
+  return session;
+}
+
+/**
+ * Refreshes the session in the background so the next request finds a fresh
+ * one. Failures are ignored: the current session stays usable until it
+ * really expires.
+ */
+async function refreshSessionAhead(env: Env): Promise<void> {
+  if (pendingRefresh !== undefined) {
+    return;
+  }
+  pendingRefresh = (async () => {
+    try {
+      const session = await fetchCheckForm(env);
+      await writeSharedSession(session);
+    } catch {
+      // Keep the current session; the next request retries.
+    }
+  })().finally(() => {
+    pendingRefresh = undefined;
+  });
+  void pendingRefresh;
+}
+
+function sharedCache(): Cache | undefined {
+  return typeof caches !== "undefined" ? caches.default : undefined;
+}
+
+async function readSharedSession(): Promise<GwSession | undefined> {
+  const cache = sharedCache();
+  if (cache === undefined) {
+    return undefined;
+  }
+  try {
+    const hit = await cache.match(new Request(SHARED_SESSION_KEY));
+    if (hit === undefined) {
+      return undefined;
+    }
+    const payload = (await hit.json()) as SharedGwSession;
+    if (typeof payload?.value !== "string" || payload.value === "") {
+      return undefined;
+    }
+    if (typeof payload.expiresAt !== "number" || payload.expiresAt <= Date.now()) {
+      return undefined;
+    }
+
+    sessionCookies.clear();
+    for (const [name, value] of Object.entries(payload.cookies ?? {})) {
+      sessionCookies.set(name, value);
+    }
+
+    return {
+      value: payload.value,
+      licenseToken: payload.licenseToken ?? null,
+      offer: payload.offer,
+      expiresAt: payload.expiresAt,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeSharedSession(session: GwSession): Promise<void> {
+  const cache = sharedCache();
+  if (cache === undefined) {
+    return;
+  }
+  const payload: SharedGwSession = {
+    value: session.value,
+    licenseToken: session.licenseToken ?? null,
+    offer: session.offer,
+    cookies: Object.fromEntries(sessionCookies),
+    expiresAt: session.expiresAt,
+  };
+  try {
+    await cache.put(
+      new Request(SHARED_SESSION_KEY),
+      new Response(JSON.stringify(payload), {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${SHARED_SESSION_TTL_SECONDS}`,
+        },
+      }),
+    );
+  } catch {
+    // A cache failure must never fail the request.
+  }
 }
 
 async function getCheckForm(env: Env, forceRefresh: boolean): Promise<string> {
   return (await getSession(env, forceRefresh)).value;
 }
 
-async function getLicenseToken(env: Env, forceRefresh: boolean): Promise<string | null> {
-  await getCheckForm(env, forceRefresh);
-  return cachedCheckForm?.licenseToken ?? null;
+/**
+ * The license token that `media.deezer.com/v1/get_url` needs to hand out a
+ * playable stream URL. It comes from the gw-light session, so it is fetched
+ * (and kept warm) together with it.
+ */
+export async function getLicenseToken(env: Env): Promise<string | null> {
+  const session = await getSession(env, false);
+  return session.licenseToken ?? null;
 }
 
 /**
@@ -282,9 +421,17 @@ async function getLicenseToken(env: Env, forceRefresh: boolean): Promise<string 
  * media.deezer.com/v1/get_url. Returns null when the token has no license
  * context, the media endpoint rejects it, or the response carries no URL —
  * callers treat the result as a nullable streamUrl.
+ *
+ * `licenseTokenPromise` lets a caller start the session round trip in
+ * parallel with its own upstream call and pass the result in here, so the
+ * two do not add up.
  */
-export async function resolveMediaUrl(env: Env, trackToken: string): Promise<string | null> {
-  const licenseToken = await getLicenseToken(env, false);
+export async function resolveMediaUrl(
+  env: Env,
+  trackToken: string,
+  licenseTokenPromise?: Promise<string | null>,
+): Promise<string | null> {
+  const licenseToken = await (licenseTokenPromise ?? getLicenseToken(env));
   if (!licenseToken) {
     return null;
   }

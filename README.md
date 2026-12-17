@@ -178,9 +178,33 @@ Measured against the live Pipe endpoint, not guessed:
     repeated lookups never reach the upstream; every `/v2` response carries an
     `X-Cache` header (`HIT`, `MISS` or `BYPASS`) so the cache is visible from
     the outside;
+  - `/v1` responses are cached at the edge for 300 s as well (`V1_CACHE_TTL`):
+    the gw-light upstream is a slow per-call API (~220-320 ms per request,
+    ~700-1000 ms for a `deezer.pageSearch`), so caching it is what makes the
+    legacy namespace as fast as the cached `/v2` one;
   - if the retry is throttled as well, the client still gets the honest
     `429 upstream_rate_limited` with `Retry-After` — the proxy never rotates
     identities to evade the limit.
+
+### The uncached path (no edge cache involved)
+
+Caching only helps repeated lookups, so the cold path is optimized on its own:
+
+- **The gw-light session is shared through the Cache API**, not just kept in
+  the isolate. `deezer.getUserData` (the CSRF token every other gw-light call
+  needs) costs a full upstream round trip; a cold isolate now reads the
+  session from its neighbours' cache instead of paying for it again.
+- **The session and the Pipe JWT are renewed in the background.** A token that
+  is about to expire is refreshed ahead of time, so an uncached request never
+  waits for the ARL → JWT exchange or for `deezer.getUserData`.
+- **Independent upstream calls run in parallel.** `/v2/tracks/{id}` needs the
+  Pipe query *and* the gw-light license token (for the stream URL); both round
+  trips are started at once instead of one after the other.
+- What remains is the upstream itself: one gw-light/Pipe call (~220-500 ms)
+  plus the `media.deezer.com` call that turns the media token into a playable
+  URL (~80-200 ms). Deezer's edge occasionally stalls for several seconds —
+  that is upstream behaviour, not something the proxy adds.
+
 - **Diagnostics.** Every failed Pipe/auth call logs the upstream status and a
   300-character body excerpt (`[pipe] upstream HTTP …`, `[auth] upstream HTTP
   …`), because a bot check, a throttle and a malformed query are otherwise
@@ -279,6 +303,7 @@ curl "http://localhost:8787/public/tracks/3135556"
 | `AUTH_URL`        | variable  | no       | ARL login override, mainly for tests.                          |
 | `PUBLIC_API_URL`  | variable  | no       | Public API override (`https://api.deezer.com/2.0` by default). |
 | `V2_CACHE_TTL`    | variable  | no       | Edge cache lifetime for `/v2` responses in seconds. `0` disables it. Defaults to `300`. |
+| `V1_CACHE_TTL`    | variable  | no       | Edge cache lifetime for `/v1` responses in seconds. `0` disables it. Defaults to `300`. |
 
 Local development reads secrets from `.dev.vars` (git-ignored).
 

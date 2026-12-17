@@ -4,7 +4,7 @@ import { DeezerError, DeezerHttpError } from "../deezer/errors";
 import { mapConnection, mapTrack, mapTrackDetail, type Connection, type TrackNode } from "../deezer/mappers";
 import { TRACK_QUERY, TRACK_RELATED_QUERY } from "../deezer/operations";
 import type { Env } from "../env";
-import { gwCall, resolveMediaUrl } from "../gw/client";
+import { gwCall, getLicenseToken, resolveMediaUrl } from "../gw/client";
 import { mapGwTrackDetail, type GwTrackNode } from "../gw/mappers";
 import { ApiError, json, notFound } from "../http";
 import { parseAfter, parseLimit, pathId } from "../params";
@@ -19,6 +19,10 @@ interface TrackRelatedData {
 
 export async function trackHandler({ env, params }: RequestContext): Promise<Response> {
   const trackId = pathId(params, "trackId");
+  // The stream URL needs the gw-light license token, the metadata needs the
+  // Pipe JWT: both round trips are independent, so they run in parallel
+  // instead of adding up.
+  const licenseToken = getLicenseToken(env).catch(() => null);
   const data = await pipeQuery<TrackData>(env, TRACK_QUERY, { id: trackId });
 
   if (data.track === null) {
@@ -26,7 +30,9 @@ export async function trackHandler({ env, params }: RequestContext): Promise<Res
   }
 
   const detail = mapTrackDetail(data.track);
-  const streamUrl = detail.mediaToken ? await resolveMediaUrl(env, detail.mediaToken) : null;
+  const streamUrl = detail.mediaToken
+    ? await resolveMediaUrl(env, detail.mediaToken, licenseToken)
+    : null;
 
   return json({ data: { ...detail, streamUrl: streamUrl ?? null } });
 }

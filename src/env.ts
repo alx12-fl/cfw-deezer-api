@@ -17,9 +17,14 @@ export interface Env {
   PUBLIC_API_URL?: string;
   /**
    * Lifetime in seconds of the edge cache for `/v2` responses. `0` disables
-   * the cache. Defaults to 60 seconds.
+   * the cache. Defaults to 300 seconds.
    */
   V2_CACHE_TTL?: string;
+  /**
+   * Lifetime in seconds of the edge cache for `/v1` responses. `0` disables
+   * the cache. Defaults to 300 seconds.
+   */
+  V1_CACHE_TTL?: string;
   /**
    * Self service binding (same worker) used by /streamz/ to pull fixed-size
    * decrypted spans in separate invocations. Optional: without it, large

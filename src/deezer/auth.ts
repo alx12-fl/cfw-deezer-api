@@ -3,6 +3,11 @@ import { DeezerAuthError, DeezerHttpError, DeezerTransportError } from "./errors
 
 const DEFAULT_AUTH_URL = "https://auth.deezer.com/login/arl";
 const REFRESH_MARGIN_SECONDS = 30;
+/**
+ * A JWT that is within this many seconds of its expiry is renewed in the
+ * background, so the ARL -> JWT exchange never sits on the request path.
+ */
+const REFRESH_AHEAD_SECONDS = 90;
 const AUTH_TIMEOUT_MS = 10_000;
 /**
  * The ARL -> JWT exchange is the most rate-limited upstream call: a cold
@@ -21,11 +26,13 @@ interface CachedToken {
 
 let cachedToken: CachedToken | undefined;
 let pendingToken: Promise<CachedToken> | undefined;
+let pendingRefresh: Promise<void> | undefined;
 
 /** Clears the per-isolate token cache. Exposed for tests. */
 export function resetTokenCacheForTests(): void {
   cachedToken = undefined;
   pendingToken = undefined;
+  pendingRefresh = undefined;
 }
 
 function sharedCache(): Cache | undefined {
@@ -168,6 +175,10 @@ async function fetchToken(env: Env): Promise<CachedToken> {
 /**
  * Returns a valid Pipe JWT, refreshing from the ARL secret when needed.
  * Concurrent refreshes share one authentication request per isolate.
+ *
+ * A token that is still valid but close to its expiry is refreshed in the
+ * background: the request uses the token it has, so an uncached request never
+ * waits for the (rate-limited) ARL exchange.
  */
 export async function getPipeToken(
   env: Env,
@@ -179,6 +190,9 @@ export async function getPipeToken(
     cachedToken !== undefined &&
     cachedToken.expiresAt - REFRESH_MARGIN_SECONDS > now
   ) {
+    if (cachedToken.expiresAt - now < REFRESH_AHEAD_SECONDS) {
+      void refreshTokenAhead(env);
+    }
     return cachedToken.jwt;
   }
 
@@ -202,6 +216,28 @@ export async function getPipeToken(
 
   const token = await pendingToken;
   return token.jwt;
+}
+
+/**
+ * Renews the JWT in the background. Failures are ignored: the current token
+ * stays usable until it really expires.
+ */
+async function refreshTokenAhead(env: Env): Promise<void> {
+  if (pendingRefresh !== undefined) {
+    return;
+  }
+  pendingRefresh = (async () => {
+    try {
+      const token = await fetchTokenWithRetry(env);
+      cachedToken = token;
+      await writeSharedToken(token);
+    } catch {
+      // Keep the current token; the next request retries.
+    }
+  })().finally(() => {
+    pendingRefresh = undefined;
+  });
+  void pendingRefresh;
 }
 
 /**

@@ -158,7 +158,12 @@ describe("GET /v2/tracks/{trackId}", () => {
     expect(body.data.artists).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
 
-    const pipeInit = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    // The gw-light session (license token) and the Pipe query run in
+    // parallel, so the calls are located by URL rather than by position.
+    const pipeCall = fetchMock.mock.calls.find((call) =>
+      String(call[0]).includes("pipe.deezer.com"),
+    );
+    const pipeInit = pipeCall?.[1] as RequestInit | undefined;
     expect(new Headers(pipeInit?.headers).get("Authorization")).toMatch(/^Bearer /);
   });
 

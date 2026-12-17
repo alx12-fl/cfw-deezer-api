@@ -19,20 +19,22 @@ const META_PATHS = new Set(["/", "/docs", "/openapi.yaml", "/healthz"]);
 
 /**
  * Deezer's edge rate-limits Cloudflare's shared egress IPs, so a fraction of
- * the `/v2` requests is rejected before it reaches Pipe. Caching the
- * responses at the edge keeps repeated lookups off the upstream entirely.
- * `V2_CACHE_TTL` (seconds, default 300, `0` disables) controls the lifetime.
+ * the `/v2` requests is rejected before it reaches Pipe, and the gw-light
+ * upstream behind `/v1` is slow per call. Caching the responses at the edge
+ * keeps repeated lookups off the upstream entirely.
+ * `V1_CACHE_TTL` / `V2_CACHE_TTL` (seconds, default 300, `0` disables)
+ * control the lifetime per namespace.
  */
-const DEFAULT_V2_CACHE_TTL_SECONDS = 300;
+const DEFAULT_CACHE_TTL_SECONDS = 300;
 
-function v2CacheTtl(env: Env): number {
-  const raw = env.V2_CACHE_TTL;
+function cacheTtl(env: Env, namespace: "v1" | "v2"): number {
+  const raw = namespace === "v1" ? env.V1_CACHE_TTL : env.V2_CACHE_TTL;
   if (raw === undefined || raw.trim() === "") {
-    return DEFAULT_V2_CACHE_TTL_SECONDS;
+    return DEFAULT_CACHE_TTL_SECONDS;
   }
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0) {
-    return DEFAULT_V2_CACHE_TTL_SECONDS;
+    return DEFAULT_CACHE_TTL_SECONDS;
   }
   return Math.floor(parsed);
 }
@@ -137,11 +139,16 @@ export default {
         params: match.params,
       };
 
-      // Edge cache for the throttled namespace. Only successful GETs are
+      // Edge cache for the throttled namespaces. Only successful GETs are
       // stored, and the API key gate above always runs first.
-      const ttl = v2CacheTtl(env);
+      const namespace = url.pathname.startsWith("/v1/")
+        ? "v1"
+        : url.pathname.startsWith("/v2/")
+          ? "v2"
+          : undefined;
+      const ttl = namespace === undefined ? 0 : cacheTtl(env, namespace);
       const cacheable =
-        request.method === "GET" && ttl > 0 && url.pathname.startsWith("/v2/");
+        request.method === "GET" && ttl > 0 && namespace !== undefined;
       const cache = cacheable && typeof caches !== "undefined" ? caches.default : undefined;
 
       if (cache !== undefined) {
