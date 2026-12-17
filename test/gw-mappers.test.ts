@@ -49,6 +49,7 @@ describe("mapGwTrack", () => {
         id: "302127",
         title: "Discovery",
         cover: "https://e-cdns-images.dzcdn.net/images/cover/cover-md5/500x500-000000-80-0-0.jpg",
+        coverLarge: "https://e-cdns-images.dzcdn.net/images/cover/cover-md5/1200x1200-000000-80-0-0.jpg",
       },
     });
   });
@@ -118,8 +119,7 @@ describe("mapGwAlbumDetail", () => {
 
 describe("mapGwArtistDetail", () => {
   it("maps the profile and bio", () => {
-    expect(
-      mapGwArtistDetail({
+    expect(mapGwArtistDetail({
         ART_ID: 27,
         ART_NAME: "Daft Punk",
         ART_PICTURE: "artist-md5",
@@ -131,6 +131,8 @@ describe("mapGwArtistDetail", () => {
       name: "Daft Punk",
       picture:
         "https://e-cdns-images.dzcdn.net/images/artist/artist-md5/500x500-000000-80-0-0.jpg",
+      pictureLarge:
+        "https://e-cdns-images.dzcdn.net/images/artist/artist-md5/1200x1200-000000-80-0-0.jpg",
       fansCount: 42,
       bio: "French duo.",
     });
@@ -144,6 +146,8 @@ describe("mapGwGenre", () => {
       name: "Pop",
       picture:
         "https://e-cdns-images.dzcdn.net/images/editorial/genre-md5/500x500-000000-80-0-0.jpg",
+      pictureLarge:
+        "https://e-cdns-images.dzcdn.net/images/editorial/genre-md5/1200x1200-000000-80-0-0.jpg",
     });
   });
 });
@@ -167,6 +171,8 @@ describe("mapGwPlaylist", () => {
       description: null,
       picture:
         "https://e-cdns-images.dzcdn.net/images/playlist/playlist-md5/500x500-000000-80-0-0.jpg",
+      pictureLarge:
+        "https://e-cdns-images.dzcdn.net/images/playlist/playlist-md5/1200x1200-000000-80-0-0.jpg",
       trackCount: 20,
       duration: 3600,
       owner: { id: "11", name: "Alex" },

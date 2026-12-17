@@ -2,7 +2,7 @@ import type { RequestContext } from "../context";
 import { pipeQueryWithErrors } from "../deezer/client";
 import { mapLyrics, type LyricsNode } from "../deezer/mappers";
 import { LYRICS_QUERY, LYRICS_SYNCED_QUERY } from "../deezer/operations";
-import type { TrackLyrics } from "../deezer/types";
+import type { TrackLyrics, LyricsSynchronizedLine } from "../deezer/types";
 import { getGwLyrics } from "../gw/client";
 import { ApiError, json, notFound } from "../http";
 import { pathId } from "../params";
@@ -82,16 +82,20 @@ export async function lyricsHandler({ env, params }: RequestContext): Promise<Re
 /**
  * GET /v1/lyrics/{trackId} — lyrics from the legacy gw-light upstream.
  *
- * gw-light returns the plain lyrics text only (no synchronized timelines),
- * and answers with a DATA_ERROR when the track has no lyrics in the
- * session's country.
+ * gw-light returns the plain lyrics text (and, when the track has them, the
+ * synchronized timeline as a JSON blob). It answers with a DATA_ERROR when
+ * the track has no lyrics in the session's country; whether that means "this
+ * track has no lyrics" or "this account cannot read lyrics at all" depends
+ * on the account's offer, which the client resolves.
  */
 export async function gwLyricsHandler({ env, params }: RequestContext): Promise<Response> {
   const trackId = pathId(params, "trackId");
   const result = await getGwLyrics(env, trackId);
 
-  const text = result.lyrics ?? result.LYRICS ?? null;
-  if (text === null || text.trim() === "") {
+  const text = result.text;
+  const synchronizedLines = parseSynchronizedLines(result.syncJson);
+
+  if ((text === null || text.trim() === "") && synchronizedLines.length === 0) {
     throw new ApiError(404, "lyrics_not_found", {
       detail: "No lyrics are available for this track.",
     });
@@ -100,19 +104,63 @@ export async function gwLyricsHandler({ env, params }: RequestContext): Promise<
   const payload: TrackLyrics = {
     trackId,
     title: null,
-    hasSynchronizedLyrics: false,
+    hasSynchronizedLyrics: synchronizedLines.length > 0,
     lyrics: {
-      id: result.LYRICS_ID === undefined || result.LYRICS_ID === null
-        ? trackId
-        : String(result.LYRICS_ID),
+      id: result.lyricsId ?? trackId,
       text,
-      copyright: null,
-      writers: null,
+      copyright: result.copyrights,
+      writers: result.writers,
       licence: null,
-      synchronizedLines: [],
+      synchronizedLines,
       synchronizedWordByWordLines: [],
     },
   };
 
   return json({ data: payload });
+}
+
+/**
+ * Reads gw-light's `LYRICS_SYNC_JSON` blob. The upstream sends it either as
+ * a JSON string or as an array of timeline entries; anything unexpected is
+ * ignored so a malformed blob cannot break the lyrics response.
+ */
+function parseSynchronizedLines(raw: string | readonly unknown[] | null): LyricsSynchronizedLine[] {
+  if (raw === null || raw === undefined) {
+    return [];
+  }
+
+  let entries: unknown = raw;
+  if (typeof raw === "string") {
+    if (raw.trim() === "") {
+      return [];
+    }
+    try {
+      entries = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(entries)) {
+    return [];
+  }
+
+  const lines: LyricsSynchronizedLine[] = [];
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== "object") {
+      continue;
+    }
+    const item = entry as Record<string, unknown>;
+    const milliseconds = Number(item["milliseconds"] ?? item["start"] ?? NaN);
+    const duration = Number(item["duration"] ?? NaN);
+    lines.push({
+      lrcTimestamp: typeof item["lrcTimestamp"] === "string" ? item["lrcTimestamp"] : null,
+      line: String(item["line"] ?? item["text"] ?? ""),
+      lineTranslated:
+        typeof item["lineTranslated"] === "string" ? item["lineTranslated"] : null,
+      milliseconds: Number.isFinite(milliseconds) ? milliseconds : null,
+      duration: Number.isFinite(duration) ? duration : null,
+    });
+  }
+
+  return lines;
 }

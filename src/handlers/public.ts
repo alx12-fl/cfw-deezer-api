@@ -1,7 +1,7 @@
 import type { RequestContext } from "../context";
 import type { SearchResult } from "../deezer/types";
 import { badRequest, json, notFound } from "../http";
-import { parseLimit, parseQuery, pathId } from "../params";
+import { parseLimit, parseSearchTerm, pathId } from "../params";
 import { publicGet, publicGetList } from "../public/client";
 import {
   mapPublicAlbum,
@@ -78,13 +78,32 @@ function page(
 }
 
 export async function publicSearchHandler({ env, url }: RequestContext): Promise<Response> {
-  const query = parseQuery(url);
+  const term = parseSearchTerm(url);
   const limit = parseLimit(url, { defaultValue: DEFAULT_PUBLIC_LIMIT, max: MAX_PUBLIC_LIMIT });
   const index = parseIndex(url);
 
-  const list = await publicGetList<PublicTrack>(env, "/search", { q: query, limit, index });
-
   const payload: SearchResult = {};
+
+  if (term.kind === "isrc") {
+    // The public API is the only upstream with an ISRC index: it resolves an
+    // ISRC through `/track/isrc:<isrc>`.
+    const track = await publicGet<PublicTrack>(env, `/track/isrc:${term.value}`);
+    const mapped = mapPublicTrack(track);
+    if (mapped !== null) {
+      payload.tracks = [mapped];
+    }
+    return json({
+      data: payload,
+      page: { hasNextPage: false, nextCursor: null },
+    });
+  }
+
+  const list = await publicGetList<PublicTrack>(env, "/search", {
+    q: term.value,
+    limit,
+    index,
+  });
+
   for (const item of list.data) {
     switch (item.type) {
       case "track": {

@@ -120,7 +120,7 @@ export function applyCommonHeaders(
   if (origin !== "*") {
     appendVary(headers, "Origin");
   }
-  headers.set("Access-Control-Expose-Headers", "X-Request-Id, Retry-After");
+  headers.set("Access-Control-Expose-Headers", "X-Request-Id, X-Cache, Retry-After");
 
   if (!headers.has("Cache-Control")) {
     headers.set(

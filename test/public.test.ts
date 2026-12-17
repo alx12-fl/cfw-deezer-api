@@ -181,6 +181,48 @@ describe("GET /public/search", () => {
     expect(response.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("resolves an ISRC through /track/isrc:", async () => {
+    const fetchMock = stubPublic(
+      () =>
+        jsonResponse({
+          id: 136889400,
+          title: "Starboy",
+          type: "track",
+          isrc: "USUG11600976",
+          bpm: 186.23,
+          gain: -8.2,
+        }),
+    );
+
+    const response = await call("/public/search?i=usug-116-00976");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: { tracks?: { id: string }[] };
+      page: { hasNextPage: boolean; nextCursor: string | null };
+    };
+    expect(body.data.tracks?.[0]?.id).toBe("136889400");
+    expect(body.page.hasNextPage).toBe(false);
+
+    const requested = new URL(fetchMock.mock.calls[0]?.[0] as string);
+    expect(requested.pathname).toBe("/2.0/track/isrc:USUG11600976");
+    expect(requested.searchParams.has("q")).toBe(false);
+  });
+
+  it("rejects an invalid ISRC before calling the upstream", async () => {
+    const fetchMock = stubPublic(() => jsonResponse({ data: [] }));
+    const response = await call("/public/search?i=nope");
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects providing both q and i", async () => {
+    const fetchMock = stubPublic(() => jsonResponse({ data: [] }));
+    const response = await call("/public/search?q=x&i=y");
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("GET /public/albums/{albumId}/tracks", () => {

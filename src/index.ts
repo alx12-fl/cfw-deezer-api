@@ -21,9 +21,9 @@ const META_PATHS = new Set(["/", "/docs", "/openapi.yaml", "/healthz"]);
  * Deezer's edge rate-limits Cloudflare's shared egress IPs, so a fraction of
  * the `/v2` requests is rejected before it reaches Pipe. Caching the
  * responses at the edge keeps repeated lookups off the upstream entirely.
- * `V2_CACHE_TTL` (seconds, default 60, `0` disables) controls the lifetime.
+ * `V2_CACHE_TTL` (seconds, default 300, `0` disables) controls the lifetime.
  */
-const DEFAULT_V2_CACHE_TTL_SECONDS = 60;
+const DEFAULT_V2_CACHE_TTL_SECONDS = 300;
 
 function v2CacheTtl(env: Env): number {
   const raw = env.V2_CACHE_TTL;
@@ -148,7 +148,9 @@ export default {
         try {
           const hit = await cache.match(request);
           if (hit !== undefined) {
-            return finalize(hit, env, requestId);
+            const cached = new Response(hit.body, hit);
+            cached.headers.set("X-Cache", "HIT");
+            return finalize(cached, env, requestId);
           }
         } catch {
           // A Cache API failure is a miss, not a request failure.
@@ -160,12 +162,16 @@ export default {
       if (cache !== undefined && response.status === 200) {
         try {
           const forCache = response.clone();
-          forCache.headers.set("Cache-Control", `public, max-age=${ttl}`);
+          // A keyed deployment must not let a shared cache keep the body.
+          const scope = env.PROXY_API_KEY === undefined ? "public" : "private";
+          forCache.headers.set("Cache-Control", `${scope}, max-age=${ttl}`);
           ctx.waitUntil(cache.put(request, forCache).catch(() => {}));
         } catch {
           // A cache failure must never fail the request.
         }
       }
+
+      response.headers.set("X-Cache", cache === undefined ? "BYPASS" : "MISS");
 
       return finalize(response, env, requestId);
     } catch (error) {

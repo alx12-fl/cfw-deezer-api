@@ -82,12 +82,22 @@ paths:
       parameters:
         - name: q
           in: query
-          required: true
-          description: The search terms.
+          required: false
+          description: The search terms. Mutually exclusive with `i`.
           schema:
             type: string
             minLength: 1
             maxLength: 200
+        - name: i
+          in: query
+          required: false
+          description: |
+            Look a track up by its ISRC. The gw-light upstream has no ISRC
+            index, so this namespace answers `400 isrc_search_unsupported`.
+            Use `/public/search?i=` for ISRC lookups.
+          schema:
+            type: string
+            pattern: "^[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}$"
         - name: type
           in: query
           description: Which section to search. `all` returns every section.
@@ -141,13 +151,17 @@ paths:
       operationId: gwGetLyrics
       summary: Get a track's lyrics (gw-light)
       description: |
-        Returns the plain lyrics text from the legacy gw-light upstream.
-        gw-light has no synchronized timelines, so `synchronizedLines` and
-        `synchronizedWordByWordLines` are always empty here.
+        Returns the plain lyrics text (and, when the track has them, the
+        synchronized timeline) from the legacy gw-light upstream.
+        gw-light has no synchronized timelines of its own: when it carries a
+        `LYRICS_SYNC_JSON` payload it is mapped into `synchronizedLines`
+        here, otherwise they are empty.
 
-        Lyrics are an offer-gated feature: accounts without the matching
+        Lyrics are an offer-gated feature: accounts without a lyrics-bearing
         Deezer offer get `403 lyrics_not_available`, and tracks without
-        lyrics in the session's country get `404 lyrics_not_found`.
+        lyrics in the session's country get `404 lyrics_not_found`. The same
+        upstream error means different things for different offers, so the
+        account's offer decides which code is reported.
       parameters:
         - $ref: "#/components/parameters/TrackId"
       responses:
@@ -422,12 +436,22 @@ paths:
       parameters:
         - name: q
           in: query
-          required: true
-          description: The search terms.
+          required: false
+          description: The search terms. Mutually exclusive with `i`.
           schema:
             type: string
             minLength: 1
             maxLength: 200
+        - name: i
+          in: query
+          required: false
+          description: |
+            Look a track up by its ISRC. The Pipe upstream has no ISRC index,
+            so this namespace answers `400 isrc_search_unsupported`. Use
+            `/public/search?i=` for ISRC lookups.
+          schema:
+            type: string
+            pattern: "^[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}$"
         - name: type
           in: query
           description: Which section to search. `all` returns every section.
@@ -1058,12 +1082,21 @@ paths:
       parameters:
         - name: q
           in: query
-          required: true
-          description: The search terms.
+          required: false
+          description: The search terms. Mutually exclusive with `i`.
           schema:
             type: string
             minLength: 1
             maxLength: 200
+        - name: i
+          in: query
+          required: false
+          description: |
+            Look a track up by its ISRC. The public API resolves it through
+            `/track/isrc:<isrc>` and answers with the matching track.
+          schema:
+            type: string
+            pattern: "^[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}$"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Index"
       responses:
@@ -1745,6 +1778,14 @@ components:
         cover:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the album artwork.
+        coverLarge:
+          type: [string, "null"]
+          format: uri
+          description: |
+            The 1200x1200 rendering of the album artwork. Present on the `/v1`
+            and `/v2` namespaces; the `/public` namespace serves its largest
+            artwork (1000x1000) through `cover` instead.
     Track:
       type: object
       required:
@@ -1819,6 +1860,11 @@ components:
         cover:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the album artwork.
+        coverLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the album artwork.
         artists:
           type: array
           items:
@@ -1866,6 +1912,11 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the artist picture.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the artist picture.
         fansCount:
           type: integer
     ArtistDetail:
@@ -1900,6 +1951,11 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the playlist picture.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the playlist picture.
         trackCount:
           type: integer
         duration:
@@ -1957,7 +2013,7 @@ components:
           $ref: "#/components/schemas/SearchResult"
     GwPlaylist:
       type: object
-      required: [id, title, description, picture, trackCount, duration, owner]
+      required: [id, title, description, picture, pictureLarge, trackCount, duration, owner]
       properties:
         id:
           type: string
@@ -1968,6 +2024,11 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the playlist picture.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the playlist picture.
         trackCount:
           type: integer
         duration:
@@ -2102,6 +2163,11 @@ components:
         cover:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the podcast artwork.
+        coverLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the podcast artwork.
         description:
           type: [string, "null"]
         explicit:
@@ -2126,6 +2192,11 @@ components:
         cover:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the episode artwork.
+        coverLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the episode artwork.
         releaseDate:
           type: string
           description: ISO 8601 date or date-time.
@@ -2161,6 +2232,11 @@ components:
         cover:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the livestream artwork.
+        coverLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the livestream artwork.
     Audiobook:
       type: object
       required:
@@ -2189,6 +2265,11 @@ components:
         cover:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the audiobook artwork.
+        coverLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the audiobook artwork.
         description:
           type: [string, "null"]
         duration:
@@ -2248,7 +2329,7 @@ components:
                 - type: "null"
     GwPodcast:
       type: object
-      required: [id, title, description, picture, explicit]
+      required: [id, title, description, picture, pictureLarge, explicit]
       properties:
         id:
           type: string
@@ -2259,11 +2340,16 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the podcast artwork.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the podcast artwork.
         explicit:
           type: boolean
     GwEpisode:
       type: object
-      required: [id, title, description, duration, picture, publishedAt, podcast]
+      required: [id, title, description, duration, picture, pictureLarge, publishedAt, podcast]
       properties:
         id:
           type: string
@@ -2276,6 +2362,11 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the episode artwork.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the episode artwork.
         publishedAt:
           type: [string, "null"]
         podcast:
@@ -2284,7 +2375,7 @@ components:
             - type: "null"
     GwLivestream:
       type: object
-      required: [id, title, description, picture]
+      required: [id, title, description, picture, pictureLarge]
       properties:
         id:
           type: string
@@ -2295,6 +2386,11 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the livestream artwork.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the livestream artwork.
     PodcastResponse:
       type: object
       required: [data]
@@ -2490,7 +2586,7 @@ components:
           $ref: "#/components/schemas/Page"
     GwGenre:
       type: object
-      required: [id, name, picture]
+      required: [id, name, picture, pictureLarge]
       properties:
         id:
           type: string
@@ -2499,6 +2595,11 @@ components:
         picture:
           type: [string, "null"]
           format: uri
+          description: The 500x500 rendering of the genre picture.
+        pictureLarge:
+          type: [string, "null"]
+          format: uri
+          description: The 1200x1200 rendering of the genre picture.
     GwGenreResponse:
       type: object
       required: [data]

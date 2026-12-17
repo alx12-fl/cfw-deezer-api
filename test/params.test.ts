@@ -4,6 +4,7 @@ import {
   parseAfter,
   parseLimit,
   parseQuery,
+  parseSearchTerm,
   parseSearchType,
   pathId,
 } from "../src/params";
@@ -86,5 +87,37 @@ describe("parseSearchType", () => {
 
   it("rejects unknown types", () => {
     expectApiError(() => parseSearchType(url("/v2/search", "?type=song")), 400);
+  });
+});
+
+describe("parseSearchTerm", () => {
+  it("reads a text search", () => {
+    expect(parseSearchTerm(url("/v2/search", "?q=daft punk"))).toEqual({
+      kind: "text",
+      value: "daft punk",
+    });
+  });
+
+  it("reads an ISRC and normalizes it", () => {
+    expect(parseSearchTerm(url("/public/search", "?i=usug-116-00976"))).toEqual({
+      kind: "isrc",
+      value: "USUG11600976",
+    });
+    expect(parseSearchTerm(url("/public/search", "?i=USUG11600976"))).toEqual({
+      kind: "isrc",
+      value: "USUG11600976",
+    });
+  });
+
+  it("rejects providing both", () => {
+    expectApiError(() => parseSearchTerm(url("/public/search", "?q=x&i=y")), 400);
+  });
+
+  it("rejects missing term", () => {
+    expectApiError(() => parseSearchTerm(url("/public/search")), 400);
+  });
+
+  it("rejects a bad ISRC", () => {
+    expectApiError(() => parseSearchTerm(url("/public/search", "?i=nope")), 400);
   });
 });

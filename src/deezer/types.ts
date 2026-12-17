@@ -7,6 +7,12 @@ export interface AlbumRef {
   id: string;
   title: string;
   cover: string | null;
+  /**
+   * Highest-resolution artwork the upstream offers (1200x1200 on the
+   * gw-light and Pipe namespaces). Absent on the public namespace, whose
+   * `cover` already is the upstream's largest artwork.
+   */
+  coverLarge?: string | null;
 }
 
 export interface Track {
@@ -99,6 +105,8 @@ export interface Album {
   title: string;
   type: string;
   cover: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  coverLarge?: string | null;
   artists: NamedRef[];
   releaseDate: string | null;
   explicit: boolean;
@@ -121,6 +129,8 @@ export interface Artist {
   id: string;
   name: string;
   picture: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  pictureLarge?: string | null;
   fansCount: number;
 }
 
@@ -133,6 +143,8 @@ export interface Playlist {
   title: string;
   description: string | null;
   picture: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  pictureLarge?: string | null;
   trackCount: number;
   /** Estimated duration in seconds. */
   duration: number;
@@ -152,6 +164,8 @@ export interface Podcast {
   id: string;
   title: string;
   cover: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  coverLarge?: string | null;
   description: string | null;
   explicit: boolean;
   type: string;
@@ -163,6 +177,8 @@ export interface PodcastEpisode {
   description: string | null;
   duration: number;
   cover: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  coverLarge?: string | null;
   releaseDate: string;
   publicationDate: string | null;
 }
@@ -179,6 +195,8 @@ export interface Livestream {
   onStream: boolean;
   country: string | null;
   cover: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  coverLarge?: string | null;
 }
 
 export interface Audiobook {
@@ -186,6 +204,8 @@ export interface Audiobook {
   title: string;
   upc: string | null;
   cover: string | null;
+  /** Highest-resolution artwork the upstream offers (1200x1200). */
+  coverLarge?: string | null;
   description: string | null;
   duration: number;
   releaseDate: string | null;

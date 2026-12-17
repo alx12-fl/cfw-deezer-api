@@ -5,6 +5,7 @@ import {
   DeezerTimeoutError,
   DeezerTransportError,
 } from "../deezer/errors";
+import { ApiError } from "../http";
 import { GwApiError } from "./errors";
 
 export const DEFAULT_GW_URL = "https://www.deezer.com/ajax/gw-light.php";
@@ -17,14 +18,23 @@ interface GwEnvelope<T> {
   results?: T;
 }
 
+/** The account's Deezer offer, as reported by `deezer.getUserData`. */
+export interface GwOffer {
+  id: number;
+  name: string;
+  eligibilities: readonly string[];
+  country: string | null;
+}
+
 interface GwSession {
   value: string;
   licenseToken?: string | null;
+  offer: GwOffer;
   expiresAt: number;
 }
 
 let cachedCheckForm: GwSession | undefined;
-let pendingCheckForm: Promise<string> | undefined;
+let pendingCheckForm: Promise<GwSession> | undefined;
 const sessionCookies = new Map<string, string>();
 
 /** Clears the per-isolate gw-light session cache. Exposed for tests. */
@@ -160,7 +170,7 @@ async function readEnvelope<T>(response: Response): Promise<GwEnvelope<T>> {
   }
 }
 
-async function fetchCheckForm(env: Env): Promise<string> {
+async function fetchCheckForm(env: Env): Promise<GwSession> {
   const url = new URL(env.GW_URL ?? DEFAULT_GW_URL);
   url.searchParams.set("method", "deezer.getUserData");
   url.searchParams.set("input", "3");
@@ -173,6 +183,10 @@ async function fetchCheckForm(env: Env): Promise<string> {
       USER_ID?: unknown;
       OPTIONS?: { license_token?: unknown } | null;
     } | null;
+    OFFER_ID?: unknown;
+    OFFER_NAME?: unknown;
+    OFFER_ELIGIBILITIES?: unknown;
+    COUNTRY?: unknown;
   }>(await gwFetch(env, url, undefined));
 
   const checkForm = envelope.results?.checkForm;
@@ -189,17 +203,62 @@ async function fetchCheckForm(env: Env): Promise<string> {
     throw new DeezerAuthError("gw-light did not accept the ARL. Check the DEEZER_ARL secret.");
   }
 
-  cachedCheckForm = { value: checkForm, licenseToken, expiresAt: Date.now() + TOKEN_TTL_MS };
-  return checkForm;
+  const session: GwSession = {
+    value: checkForm,
+    licenseToken,
+    offer: readOffer(envelope.results ?? {}),
+    expiresAt: Date.now() + TOKEN_TTL_MS,
+  };
+  cachedCheckForm = session;
+  return session;
 }
 
-async function getCheckForm(env: Env, forceRefresh: boolean): Promise<string> {
+/** Reads the account's offer out of the `deezer.getUserData` payload. */
+function readOffer(results: {
+  OFFER_ID?: unknown;
+  OFFER_NAME?: unknown;
+  OFFER_ELIGIBILITIES?: unknown;
+  COUNTRY?: unknown;
+}): GwOffer {
+  const offerId = Number(results.OFFER_ID);
+  const eligibilities = Array.isArray(results.OFFER_ELIGIBILITIES)
+    ? results.OFFER_ELIGIBILITIES.filter(
+        (entry): entry is string => typeof entry === "string",
+      )
+    : [];
+  const country = typeof results.COUNTRY === "string" ? results.COUNTRY : null;
+
+  return {
+    id: Number.isFinite(offerId) ? offerId : 0,
+    name: typeof results.OFFER_NAME === "string" ? results.OFFER_NAME : "unknown",
+    eligibilities,
+    country,
+  };
+}
+
+/**
+ * True when the account's offer includes the lyrics feature. Deezer Free
+ * accounts have no lyrics at all: gw-light then answers every lyrics lookup
+ * with "No lyrics id for <track> and country <cc>", which says nothing about
+ * the track itself.
+ */
+export function offerGrantsLyrics(offer: GwOffer): boolean {
+  if (offer.eligibilities.some((entry) => /lyric/i.test(entry))) {
+    return true;
+  }
+  if (offer.id === 0) {
+    return false;
+  }
+  return !/free/i.test(offer.name);
+}
+
+async function getSession(env: Env, forceRefresh: boolean): Promise<GwSession> {
   if (forceRefresh) {
     cachedCheckForm = undefined;
     sessionCookies.clear();
   }
   if (cachedCheckForm !== undefined && cachedCheckForm.expiresAt > Date.now()) {
-    return cachedCheckForm.value;
+    return cachedCheckForm;
   }
 
   pendingCheckForm ??= fetchCheckForm(env).finally(() => {
@@ -207,6 +266,10 @@ async function getCheckForm(env: Env, forceRefresh: boolean): Promise<string> {
   });
 
   return pendingCheckForm;
+}
+
+async function getCheckForm(env: Env, forceRefresh: boolean): Promise<string> {
+  return (await getSession(env, forceRefresh)).value;
 }
 
 async function getLicenseToken(env: Env, forceRefresh: boolean): Promise<string | null> {
@@ -258,19 +321,81 @@ export async function resolveMediaUrl(env: Env, trackToken: string): Promise<str
 }
 
 /** gw-light's `song.getLyrics` payload. */
-export interface GwLyricsResult {
-  lyrics?: string | null;
-  LYRICS?: string | null;
+export interface GwLyricsPayload {
+  /** Plain lyrics text, newline separated. */
+  LYRICS_TEXT?: string | null;
+  LYRICS_COPYRIGHTS?: string | null;
+  LYRICS_WRITERS?: string | null;
+  /** Synchronized lyrics, either as a JSON string or as an array. */
+  LYRICS_SYNC_JSON?: string | readonly unknown[] | null;
   LYRICS_ID?: string | number | null;
+  /** Some payloads nest the lyrics body under `lyrics`. */
+  lyrics?: {
+    LYRICS_TEXT?: string | null;
+    LYRICS_COPYRIGHTS?: string | null;
+    LYRICS_WRITERS?: string | null;
+    LYRICS_SYNC_JSON?: string | readonly unknown[] | null;
+  } | null;
+}
+
+/** The lyrics of one track, normalized for the proxy's contract. */
+export interface GwLyricsResult {
+  text: string | null;
+  copyrights: string | null;
+  writers: string | null;
+  syncJson: string | readonly unknown[] | null;
+  lyricsId: string | null;
 }
 
 /**
  * Fetches the lyrics of a track from the legacy gw-light upstream.
- * Throws a GwApiError when gw-light refuses (no lyrics id for the track in
- * the session's country, or the account's offer does not include lyrics).
+ *
+ * gw-light answers a lyrics lookup for a track it has no lyrics id for with
+ * `DATA_ERROR: "No lyrics id for <track> and country <cc>"`. That message is
+ * ambiguous: an account without the lyrics offer gets it for *every* track,
+ * while an entitled account gets it for tracks that really have no lyrics.
+ * The account's offer (from `deezer.getUserData`) tells the two apart, so
+ * the refusal is reported as `403 lyrics_not_available` or
+ * `404 lyrics_not_found` accordingly.
  */
 export async function getGwLyrics(env: Env, trackId: string): Promise<GwLyricsResult> {
-  return gwCall<GwLyricsResult>(env, "song.getLyrics", { SNG_ID: trackId });
+  const session = await getSession(env, false);
+  let payload: GwLyricsPayload;
+
+  try {
+    payload = await gwCall<GwLyricsPayload>(env, "song.getLyrics", { SNG_ID: trackId });
+  } catch (error) {
+    if (error instanceof GwApiError && /no lyrics id/i.test(error.message)) {
+      if (!offerGrantsLyrics(session.offer)) {
+        throw new ApiError(403, "lyrics_not_available", {
+          detail: `Lyrics content is not available with your offer (${session.offer.name}).`,
+        });
+      }
+      throw new ApiError(404, "lyrics_not_found", {
+        detail: "No lyrics are available for this track.",
+      });
+    }
+    throw error;
+  }
+
+  const nested = payload.lyrics ?? undefined;
+  const text =
+    typeof payload.LYRICS_TEXT === "string"
+      ? payload.LYRICS_TEXT
+      : typeof nested?.LYRICS_TEXT === "string"
+        ? nested.LYRICS_TEXT
+        : null;
+
+  return {
+    text,
+    copyrights: payload.LYRICS_COPYRIGHTS ?? nested?.LYRICS_COPYRIGHTS ?? null,
+    writers: payload.LYRICS_WRITERS ?? nested?.LYRICS_WRITERS ?? null,
+    syncJson: payload.LYRICS_SYNC_JSON ?? nested?.LYRICS_SYNC_JSON ?? null,
+    lyricsId:
+      payload.LYRICS_ID === undefined || payload.LYRICS_ID === null
+        ? null
+        : String(payload.LYRICS_ID),
+  };
 }
 
 /**

@@ -56,7 +56,10 @@ function stubPipe(handler: (body: { query: string; variables: Record<string, unk
 }
 
 /** Stubs the legacy gw-light upstream; `handler` receives the called method. */
-function stubGw(handler: (method: string) => Response) {
+function stubGw(
+  handler: (method: string) => Response,
+  userData: Record<string, unknown> = {},
+) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
@@ -69,6 +72,11 @@ function stubGw(handler: (method: string) => Response) {
           results: {
             checkForm: "csrf-token",
             USER: { USER_ID: 1, OPTIONS: { license_token: "license-token" } },
+            OFFER_ID: 1,
+            OFFER_NAME: "Deezer Premium",
+            OFFER_ELIGIBILITIES: ["LYRICS"],
+            COUNTRY: "US",
+            ...userData,
           },
         });
       }
@@ -251,7 +259,7 @@ describe("GET /v1/lyrics/{trackId}", () => {
       expect(method).toBe("song.getLyrics");
       return jsonResponse({
         error: [],
-        results: { lyrics: "Starboy, we gon' be alright", LYRICS_ID: "30682231" },
+        results: { lyrics: { LYRICS_TEXT: "Starboy, we gon' be alright" }, LYRICS_ID: "30682231" },
       });
     });
 
@@ -297,5 +305,101 @@ describe("GET /v1/lyrics/{trackId}", () => {
     expect(response.status).toBe(403);
     const body = (await response.json()) as { code: string };
     expect(body.code).toBe("lyrics_not_available");
+  });
+
+  it("maps gw-light's 'no lyrics id' to 403 when the account has no lyrics offer", async () => {
+    stubGw(
+      () =>
+        jsonResponse({
+          error: { DATA_ERROR: "No lyrics id for 136889400 and country US" },
+        }),
+      { OFFER_ID: 0, OFFER_NAME: "Deezer Free", OFFER_ELIGIBILITIES: [] },
+    );
+
+    const response = await call("/v1/lyrics/136889400");
+    expect(response.status).toBe(403);
+    const body = (await response.json()) as { code: string; detail: string };
+    expect(body.code).toBe("lyrics_not_available");
+    expect(body.detail).toContain("Deezer Free");
+  });
+
+  it("maps gw-light's 'no lyrics id' to 404 when the account has a lyrics offer", async () => {
+    stubGw(() =>
+      jsonResponse({
+        error: { DATA_ERROR: "No lyrics id for 136889400 and country US" },
+      }),
+    );
+
+    const response = await call("/v1/lyrics/136889400");
+    expect(response.status).toBe(404);
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("lyrics_not_found");
+  });
+
+  it("returns gw-light lyrics text plus synchronized timeline and copyrights", async () => {
+    const fetchMock = stubGw((method) => {
+      expect(method).toBe("song.getLyrics");
+      return jsonResponse({
+        error: [],
+        results: {
+          lyrics: { LYRICS_TEXT: "Starboy, we gon' be alright\nWe gon' be alright" },
+          LYRICS_SYNC_JSON: JSON.stringify([
+            { lrcTimestamp: "[00:12.34]", line: "Starboy", milliseconds: 12340, duration: 2000 },
+          ]),
+          LYRICS_COPYRIGHTS: "(c) 2016 Daft Life",
+          LYRICS_WRITERS: "Daft Punk",
+          LYRICS_ID: "30682231",
+        },
+      });
+    });
+
+    const response = await call("/v1/lyrics/136889400");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: {
+        trackId: string;
+        title: string | null;
+        hasSynchronizedLyrics: boolean;
+        lyrics: {
+          id: string;
+          text: string | null;
+          copyright: string | null;
+          writers: string | null;
+          synchronizedLines: {
+            lrcTimestamp: string | null;
+            line: string;
+            milliseconds: number | null;
+          }[];
+          synchronizedWordByWordLines: unknown[];
+        };
+      };
+    };
+
+    expect(body.data.trackId).toBe("136889400");
+    expect(body.data.hasSynchronizedLyrics).toBe(true);
+    expect(body.data.lyrics.text).toBe("Starboy, we gon' be alright\nWe gon' be alright");
+    expect(body.data.lyrics.copyright).toBe("(c) 2016 Daft Life");
+    expect(body.data.lyrics.writers).toBe("Daft Punk");
+    expect(body.data.lyrics.synchronizedLines[0]?.line).toBe("Starboy");
+    expect(body.data.lyrics.synchronizedLines[0]?.milliseconds).toBe(12340);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns 200 for gw-light text-only lyrics", async () => {
+    stubGw(() =>
+      jsonResponse({
+        error: [],
+        results: { lyrics: { LYRICS_TEXT: "just some words" }, LYRICS_ID: "123" },
+      }),
+    );
+
+    const response = await call("/v1/lyrics/136889400");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { lyrics: { text: string | null; synchronizedLines: unknown[] } };
+    };
+    expect(body.data.lyrics.text).toBe("just some words");
+    expect(body.data.lyrics.synchronizedLines).toEqual([]);
   });
 });

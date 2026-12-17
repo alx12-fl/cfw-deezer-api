@@ -20,8 +20,8 @@ import {
 } from "../deezer/mappers";
 import { searchQuery, type SearchSection } from "../deezer/operations";
 import type { SearchResult } from "../deezer/types";
-import { json } from "../http";
-import { parseLimit, parseQuery, parseSearchType } from "../params";
+import { ApiError, json } from "../http";
+import { parseLimit, parseSearchTerm, parseSearchType } from "../params";
 
 interface SearchData {
   search: {
@@ -38,14 +38,26 @@ interface SearchData {
 }
 
 export async function searchHandler({ env, url }: RequestContext): Promise<Response> {
-  const query = parseQuery(url);
+  const term = parseSearchTerm(url);
   const type = parseSearchType(url);
   const limit = parseLimit(url, { defaultValue: 20 });
+
+  if (term.kind === "isrc") {
+    // Pipe has no ISRC index: its search only matches titles, artists and
+    // albums, so an ISRC lookup would silently come back empty.
+    throw new ApiError(400, "isrc_search_unsupported", {
+      detail:
+        "The /v2 upstream has no ISRC index. Use /public/search?i= for ISRC lookups.",
+    });
+  }
 
   const sections: SearchSection[] =
     type === "all" ? ["track", "album", "artist", "playlist"] : [type];
 
-  const data = await pipeQuery<SearchData>(env, searchQuery(sections), { query, limit });
+  const data = await pipeQuery<SearchData>(env, searchQuery(sections), {
+    query: term.value,
+    limit,
+  });
   const results = data.search?.results;
 
   const payload: SearchResult = {};

@@ -23,8 +23,8 @@ import {
   type GwTrackNode,
 } from "../gw/mappers";
 import type { GwSearchResult } from "../gw/types";
-import { badRequest, json, notFound } from "../http";
-import { parseAfter, parseLimit, parseQuery, parseSearchType, pathId } from "../params";
+import { ApiError, badRequest, json, notFound } from "../http";
+import { parseAfter, parseLimit, parseSearchTerm, parseSearchType, pathId } from "../params";
 import { resolveMediaUrl } from "../gw/client";
 
 interface GwSongList {
@@ -96,12 +96,21 @@ function pageFromArray<T>(items: readonly T[], url: URL): ListResponse<T> {
 }
 
 export async function gwSearchHandler({ env, url }: RequestContext): Promise<Response> {
-  const query = parseQuery(url);
+  const term = parseSearchTerm(url);
   const type = parseSearchType(url);
   const limit = parseLimit(url, { defaultValue: 20 });
 
+  if (term.kind === "isrc") {
+    // gw-light's search index has no ISRC entries, so an ISRC lookup would
+    // come back empty instead of the matching track.
+    throw new ApiError(400, "isrc_search_unsupported", {
+      detail:
+        "The /v1 upstream has no ISRC index. Use /public/search?i= for ISRC lookups.",
+    });
+  }
+
   const page = await gwCall<GwPageSearch>(env, "deezer.pageSearch", {
-    QUERY: query,
+    QUERY: term.value,
     LANG: "en",
     NB: limit,
     INDEX: 0,

@@ -24,6 +24,8 @@ import type {
 
 export interface ImageNode {
   urls?: readonly string[] | null;
+  /** The 1200x1200 rendering, requested alongside the default one. */
+  large?: { urls?: readonly string[] | null } | null;
 }
 
 export interface NamedNode {
@@ -123,6 +125,11 @@ export function pickImage(image: ImageNode | null | undefined): string | null {
   return image?.urls?.[0] ?? null;
 }
 
+/** The high-resolution rendering of the same artwork (1200x1200). */
+export function pickLargeImage(image: ImageNode | null | undefined): string | null {
+  return image?.large?.urls?.[0] ?? null;
+}
+
 export function mapContributors(
   connection: ContributorsConnection | null | undefined,
 ): NamedRef[] {
@@ -182,6 +189,7 @@ export function mapTrack(node: TrackNode): Track {
             id: node.album.id,
             title: node.album.displayTitle,
             cover: pickImage(node.album.cover),
+            coverLarge: pickLargeImage(node.album.cover),
           },
   };
 }
@@ -286,6 +294,7 @@ export function mapAlbum(node: AlbumNode): Album {
     title: node.displayTitle,
     type: node.type,
     cover: pickImage(node.cover),
+    coverLarge: pickLargeImage(node.cover),
     artists: mapContributors(node.contributors),
     releaseDate: node.releaseDate ?? null,
     explicit: node.isExplicit ?? false,
@@ -312,6 +321,7 @@ export function mapArtist(node: ArtistNode): Artist {
     id: node.id,
     name: node.name,
     picture: pickImage(node.picture),
+    pictureLarge: pickLargeImage(node.picture),
     fansCount: node.fansCount,
   };
 }
@@ -329,6 +339,7 @@ export function mapPlaylist(node: PlaylistNode): Playlist {
     title: node.title,
     description: node.description ?? null,
     picture: pickImage(node.picture),
+    pictureLarge: pickLargeImage(node.picture),
     trackCount: node.estimatedTracksCount,
     duration: node.estimatedDuration,
     fansCount: node.fansCount,
@@ -411,6 +422,7 @@ export function mapPodcast(node: PodcastNode): Podcast {
     id: node.id,
     title: node.displayTitle,
     cover: pickImage(node.cover),
+    coverLarge: pickLargeImage(node.cover),
     description: node.description ?? null,
     explicit: node.isExplicit ?? false,
     type: node.type ?? "podcast",
@@ -424,6 +436,7 @@ export function mapPodcastEpisode(node: PodcastEpisodeNode): PodcastEpisode {
     description: node.description ?? null,
     duration: node.duration,
     cover: pickImage(node.cover),
+    coverLarge: pickLargeImage(node.cover),
     releaseDate: node.releaseDate,
     publicationDate: node.publicationDate ?? null,
   };
@@ -446,6 +459,7 @@ export function mapLivestream(node: LivestreamNode): Livestream {
     onStream: node.isOnStream ?? false,
     country: node.country ?? null,
     cover: pickImage(node.cover),
+    coverLarge: pickLargeImage(node.cover),
   };
 }
 
@@ -480,6 +494,7 @@ export function mapAudiobook(node: AudiobookNode): Audiobook {
     title: node.displayTitle ?? "",
     upc: node.upc ?? null,
     cover: pickImage(node.cover),
+    coverLarge: pickLargeImage(node.cover),
     description: node.description ?? null,
     duration: node.duration,
     releaseDate: node.releaseDate ?? null,

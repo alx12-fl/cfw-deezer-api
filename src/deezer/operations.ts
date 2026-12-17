@@ -1,3 +1,18 @@
+/**
+ * Pipe renders artwork on demand: `urls` takes the requested size, so the
+ * proxy asks for the usual 500x500 rendering and for the 1200x1200 one
+ * alongside it.
+ */
+const COVER = `cover {
+    urls(pictureRequest: { width: 500, height: 500 })
+    large: urls(pictureRequest: { width: 1200, height: 1200 })
+  }`;
+
+const PICTURE = `picture {
+    urls(pictureRequest: { width: 500, height: 500 })
+    large: urls(pictureRequest: { width: 1200, height: 1200 })
+  }`;
+
 const TRACK_CARD = `fragment TrackCard on Track {
   id
   title
@@ -13,9 +28,7 @@ const TRACK_CARD = `fragment TrackCard on Track {
   album {
     id
     displayTitle
-    cover {
-      urls(pictureRequest: { width: 500, height: 500 })
-    }
+    ${COVER}
   }
   contributors(first: 10, roles: [MAIN, FEATURED]) {
     edges {
@@ -36,9 +49,7 @@ const ALBUM_CARD = `fragment AlbumCard on Album {
   type
   releaseDate
   isExplicit
-  cover {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${COVER}
   contributors(first: 10, roles: [MAIN]) {
     edges {
       node {
@@ -55,18 +66,14 @@ const ARTIST_CARD = `fragment ArtistCard on Artist {
   id
   name
   fansCount
-  picture {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${PICTURE}
 }`;
 
 const PLAYLIST_CARD = `fragment PlaylistCard on Playlist {
   id
   title
   description
-  picture {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${PICTURE}
   estimatedTracksCount
   estimatedDuration
   fansCount
@@ -80,9 +87,7 @@ const PLAYLIST_CARD = `fragment PlaylistCard on Playlist {
 const PODCAST_CARD = `fragment PodcastCard on Podcast {
   id
   displayTitle
-  cover {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${COVER}
   description
   isExplicit
   type
@@ -93,9 +98,7 @@ const PODCAST_EPISODE_CARD = `fragment PodcastEpisodeCard on PodcastEpisode {
   title
   description
   duration
-  cover {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${COVER}
   releaseDate
   publicationDate
 }`;
@@ -107,18 +110,14 @@ const LIVESTREAM_CARD = `fragment LivestreamCard on Livestream {
   isOnStream
   description
   country
-  cover {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${COVER}
 }`;
 
 const AUDIOBOOK_CARD = `fragment AudiobookCard on Audiobook {
   id
   displayTitle
   upc
-  cover {
-    urls(pictureRequest: { width: 500, height: 500 })
-  }
+  ${COVER}
   description
   duration
   releaseDate

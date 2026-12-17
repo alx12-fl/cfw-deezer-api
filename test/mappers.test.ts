@@ -37,7 +37,7 @@ const trackNode: TrackNode = {
   album: {
     id: "9",
     displayTitle: "Discovery",
-    cover: { urls: ["https://images.example/cover.jpg"] },
+    cover: { urls: ["https://images.example/cover.jpg"], large: { urls: ["https://images.example/cover-large.jpg"] } },
   },
   contributors: {
     edges: [
@@ -68,6 +68,7 @@ describe("mapTrack", () => {
         id: "9",
         title: "Discovery",
         cover: "https://images.example/cover.jpg",
+      coverLarge: "https://images.example/cover-large.jpg",
       },
     });
   });
@@ -113,7 +114,7 @@ describe("mapAlbumDetail", () => {
     id: "9",
     displayTitle: "Discovery",
     type: "ALBUM",
-    cover: { urls: ["https://images.example/cover.jpg"] },
+    cover: { urls: ["https://images.example/cover.jpg"], large: { urls: ["https://images.example/cover-large.jpg"] } },
     releaseDate: "2001-03-12",
     isExplicit: false,
     duration: 3600,
@@ -132,6 +133,7 @@ describe("mapAlbumDetail", () => {
       title: "Discovery",
       type: "ALBUM",
       cover: "https://images.example/cover.jpg",
+      coverLarge: "https://images.example/cover-large.jpg",
       artists: [{ id: "7", name: "Daft Punk" }],
       releaseDate: "2001-03-12",
       explicit: false,
@@ -153,7 +155,7 @@ describe("mapArtistDetail", () => {
     id: "7",
     name: "Daft Punk",
     fansCount: 42,
-    picture: { urls: [] },
+    picture: { urls: [], large: { urls: [] } },
     bio: { full: "French duo." },
   };
 
@@ -162,6 +164,7 @@ describe("mapArtistDetail", () => {
       id: "7",
       name: "Daft Punk",
       picture: null,
+      pictureLarge: null,
       fansCount: 42,
       bio: "French duo.",
     });
@@ -173,7 +176,7 @@ describe("mapPlaylist", () => {
     id: "5",
     title: "Mix",
     description: null,
-    picture: { urls: ["https://images.example/playlist.jpg"] },
+    picture: { urls: ["https://images.example/playlist.jpg"], large: { urls: ["https://images.example/playlist-large.jpg"] } },
     estimatedTracksCount: 20,
     estimatedDuration: 3600,
     fansCount: 12,
@@ -189,6 +192,7 @@ describe("mapPlaylist", () => {
       title: "Mix",
       description: null,
       picture: "https://images.example/playlist.jpg",
+      pictureLarge: "https://images.example/playlist-large.jpg",
       trackCount: 20,
       duration: 3600,
       fansCount: 12,
@@ -248,7 +252,7 @@ describe("podcast mapping", () => {
   const podcastNode: PodcastNode = {
     id: "10",
     displayTitle: "Show",
-    cover: { urls: ["https://images.example/show.jpg"] },
+    cover: { urls: ["https://images.example/show.jpg"], large: { urls: ["https://images.example/show-large.jpg"] } },
     description: "A show",
     isExplicit: false,
     type: "PODCAST",
@@ -259,7 +263,7 @@ describe("podcast mapping", () => {
     title: "Episode",
     description: null,
     duration: 1800,
-    cover: { urls: [] },
+    cover: { urls: [], large: { urls: [] } },
     releaseDate: "2026-01-01",
     publicationDate: null,
     podcast: { id: "10", displayTitle: "Show" },
@@ -270,6 +274,7 @@ describe("podcast mapping", () => {
       id: "10",
       title: "Show",
       cover: "https://images.example/show.jpg",
+      coverLarge: "https://images.example/show-large.jpg",
       description: "A show",
       explicit: false,
       type: "PODCAST",
@@ -283,6 +288,7 @@ describe("podcast mapping", () => {
       description: null,
       duration: 1800,
       cover: null,
+      coverLarge: null,
       releaseDate: "2026-01-01",
       publicationDate: null,
       podcast: { id: "10", title: "Show" },
@@ -297,7 +303,7 @@ describe("podcast mapping", () => {
       isOnStream: true,
       description: null,
       country: "US",
-      cover: { urls: ["https://images.example/live.jpg"] },
+      cover: { urls: ["https://images.example/live.jpg"], large: { urls: ["https://images.example/live-large.jpg"] } },
     };
     expect(mapLivestream(livestreamNode)).toEqual({
       id: "30",
@@ -307,6 +313,7 @@ describe("podcast mapping", () => {
       onStream: true,
       country: "US",
       cover: "https://images.example/live.jpg",
+      coverLarge: "https://images.example/live-large.jpg",
     });
   });
 });
@@ -315,7 +322,7 @@ describe("audiobook mapping", () => {
   const audiobookNode: AudiobookNode = {
     id: "40",
     displayTitle: "Book",
-    cover: { urls: ["https://images.example/book.jpg"] },
+    cover: { urls: ["https://images.example/book.jpg"], large: { urls: ["https://images.example/book-large.jpg"] } },
     description: null,
     duration: 7200,
     releaseDate: "2020-01-01",
@@ -339,6 +346,7 @@ describe("audiobook mapping", () => {
       id: "40",
       title: "Book",
       cover: "https://images.example/book.jpg",
+      coverLarge: "https://images.example/book-large.jpg",
       duration: 7200,
       explicit: true,
       fansCount: 5,

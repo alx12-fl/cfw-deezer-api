@@ -10,6 +10,10 @@ import type {
 import type { GwEpisode, GwGenre, GwLivestream, GwPlaylist, GwPodcast } from "./types";
 
 const IMAGE_BASE = "https://e-cdns-images.dzcdn.net/images";
+const DEFAULT_SIZE = "500x500";
+const LARGE_SIZE = "1200x1200";
+
+type ImageKind = "cover" | "artist" | "playlist" | "radio" | "editorial";
 
 export interface GwArtistRef {
   ART_ID?: string | number | null;
@@ -147,17 +151,30 @@ function asId(value: string | number | null | undefined): string | null {
   return text === "" ? null : text;
 }
 
+/**
+ * Builds a Deezer CDN image URL. gw-light only carries the md5 hash of the
+ * artwork, so the size is part of the URL: `cover` is the usual 500x500
+ * rendering, `coverLarge` the 1200x1200 one.
+ */
 function imageUrl(
-  kind: "cover" | "artist" | "playlist" | "radio" | "editorial",
+  kind: ImageKind,
   value: string | null | undefined,
+  size: string = DEFAULT_SIZE,
 ): string | null {
   if (value === null || value === undefined || value === "") {
     return null;
   }
   if (/^https?:\/\//i.test(value)) {
-    return value;
+    return size === DEFAULT_SIZE ? value : value.replace(/\/\d+x\d+-/, `/${size}-`);
   }
-  return `${IMAGE_BASE}/${kind}/${value}/500x500-000000-80-0-0.jpg`;
+  return `${IMAGE_BASE}/${kind}/${value}/${size}-000000-80-0-0.jpg`;
+}
+
+function largeImageUrl(
+  kind: ImageKind,
+  value: string | null | undefined,
+): string | null {
+  return imageUrl(kind, value, LARGE_SIZE);
 }
 
 function mapArtists(node: GwArtistContainer): NamedRef[] {
@@ -217,6 +234,7 @@ export function mapGwTrack(node: GwTrackNode): Track | null {
             id: albumId,
             title: node.ALB_TITLE ?? "",
             cover: imageUrl("cover", node.ALB_PICTURE),
+            coverLarge: largeImageUrl("cover", node.ALB_PICTURE),
           },
   };
 }
@@ -259,6 +277,7 @@ function mapAlbumBase(node: GwAlbumNode): Album | null {
     title: node.ALB_TITLE ?? "",
     type: node.RECORD_TYPE ?? "album",
     cover: imageUrl("cover", node.ALB_PICTURE),
+    coverLarge: largeImageUrl("cover", node.ALB_PICTURE),
     artists: mapArtists(node),
     releaseDate:
       node.DIGITAL_RELEASE_DATE ??
@@ -303,6 +322,7 @@ export function mapGwArtist(node: GwArtistNode): Artist | null {
     id,
     name: node.ART_NAME ?? "",
     picture: imageUrl("artist", node.ART_PICTURE),
+    pictureLarge: largeImageUrl("artist", node.ART_PICTURE),
     fansCount: node.NB_FAN ?? 0,
   };
 }
@@ -331,6 +351,7 @@ export function mapGwPlaylist(node: GwPlaylistNode): GwPlaylist | null {
     title: node.TITLE ?? "",
     description: node.DESCRIPTION ?? null,
     picture: imageUrl("playlist", node.PLAYLIST_PICTURE ?? node.PICTURE),
+    pictureLarge: largeImageUrl("playlist", node.PLAYLIST_PICTURE ?? node.PICTURE),
     trackCount: node.NB_SONG ?? node.SONGS?.length ?? 0,
     duration: node.DURATION ?? 0,
     owner:
@@ -374,6 +395,7 @@ export function mapGwPodcast(node: GwShowNode): GwPodcast | null {
     title: node.SHOW_NAME ?? "",
     description: node.SHOW_DESCRIPTION ?? null,
     picture: imageUrl("cover", node.SHOW_ART_MD5),
+    pictureLarge: largeImageUrl("cover", node.SHOW_ART_MD5),
     explicit: asBoolean(node.SHOW_IS_EXPLICIT),
   };
 }
@@ -390,6 +412,7 @@ export function mapGwEpisode(node: GwEpisodeNode): GwEpisode | null {
     description: node.EPISODE_DESCRIPTION ?? null,
     duration: node.DURATION ?? 0,
     picture: imageUrl("cover", node.EPISODE_IMAGE_MD5 ?? node.SHOW_ART_MD5),
+    pictureLarge: largeImageUrl("cover", node.EPISODE_IMAGE_MD5 ?? node.SHOW_ART_MD5),
     publishedAt: toIsoDate(node.EPISODE_PUBLISHED_TIMESTAMP),
     podcast: podcastId === null ? null : { id: podcastId, name: node.SHOW_NAME ?? "" },
   };
@@ -405,6 +428,7 @@ export function mapGwLivestream(node: GwLivestreamNode): GwLivestream | null {
     title: node.LIVESTREAM_TITLE ?? "",
     description: node.LIVESTREAM_DESCRIPTION ?? null,
     picture: imageUrl("radio", node.LIVESTREAM_IMAGE_MD5),
+    pictureLarge: largeImageUrl("radio", node.LIVESTREAM_IMAGE_MD5),
   };
 }
 
@@ -423,5 +447,6 @@ export function mapGwGenre(node: GwGenreNode): GwGenre | null {
     id,
     name: node.GENRE_NAME ?? "",
     picture: imageUrl("editorial", node.GENRE_PICTURE),
+    pictureLarge: largeImageUrl("editorial", node.GENRE_PICTURE),
   };
 }

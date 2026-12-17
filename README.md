@@ -130,7 +130,7 @@ never breaks track metadata:
 
 | Endpoint              | Upstream   | Payload                                                        |
 | --------------------- | ---------- | -------------------------------------------------------------- |
-| `/v1/lyrics/{trackId}` | gw-light   | plain text only (`synchronizedLines` is always empty)          |
+| `/v1/lyrics/{trackId}` | gw-light   | plain text, plus the synchronized timeline when gw-light carries one |
 | `/v2/lyrics/{trackId}` | Pipe GraphQL | plain text + synchronized lines + word-by-word timelines      |
 
 Failure modes are explicit:
@@ -139,6 +139,14 @@ Failure modes are explicit:
   On `/v2` the synchronized timelines are requested separately and are still
   returned when the upstream resolves them on their own (the text stays `null`).
 - `404 lyrics_not_found` — the track has no lyrics in the account's country.
+
+gw-light answers a lyrics lookup for a track it has no lyrics id for with
+`DATA_ERROR: "No lyrics id for <track> and country <cc>"`. That message means
+different things depending on the account: an account **without** a lyrics
+offer gets it for *every* track, an account **with** the offer gets it for
+tracks that really have no lyrics. `/v1/lyrics` therefore reads the account's
+offer from `deezer.getUserData` and reports `403 lyrics_not_available` for a
+free account instead of a misleading `404 lyrics_not_found`.
 
 ### Rate limiting on the `/v2` (Pipe) upstream
 
@@ -166,8 +174,10 @@ Measured against the live Pipe endpoint, not guessed:
     colo instead of one per isolate — and the exchange is retried once after
     600 ms;
   - a throttled Pipe request is retried once after 600 ms;
-  - `/v2` responses are cached at the edge for 60 s (`V2_CACHE_TTL`), so
-    repeated lookups never reach the upstream;
+  - `/v2` responses are cached at the edge for 300 s (`V2_CACHE_TTL`), so
+    repeated lookups never reach the upstream; every `/v2` response carries an
+    `X-Cache` header (`HIT`, `MISS` or `BYPASS`) so the cache is visible from
+    the outside;
   - if the retry is throttled as well, the client still gets the honest
     `429 upstream_rate_limited` with `Retry-After` — the proxy never rotates
     identities to evade the limit.
@@ -194,6 +204,26 @@ upstream offers audiobook search.
 `/public/search` returns the public API's mixed result list; every item is
 mapped into the matching section (`tracks`, `albums`, `artists`, `playlists`,
 `podcasts`).
+
+### ISRC lookup (`?i=`)
+
+All three search endpoints accept `?i=<ISRC>` next to `?q=<text>`; exactly one
+of them is required.
+
+Only Deezer's **public API** has an ISRC index — it resolves one through
+`/2.0/track/isrc:<ISRC>`. The gw-light and Pipe search indexes contain no
+ISRC entries at all (verified live: an ISRC query returns 0 hits there), so
+`/v1/search?i=` and `/v2/search?i=` answer `400 isrc_search_unsupported`
+instead of silently returning an empty list. `/public/search?i=USUG11600976`
+returns the matching track.
+
+### Artwork
+
+`cover` / `picture` is the usual 500×500 rendering. `/v1` and `/v2` add
+`coverLarge` / `pictureLarge`, the 1200×1200 rendering of the same artwork
+(Pipe renders it on demand, gw-light's md5 hash is turned into the larger URL).
+The `/public` namespace serves the public API's largest artwork (1000×1000)
+through `cover` and has no separate large field.
 
 ### Verification status
 
@@ -248,7 +278,7 @@ curl "http://localhost:8787/public/tracks/3135556"
 | `PIPE_URL`        | variable  | no       | Upstream override, mainly for tests.                           |
 | `AUTH_URL`        | variable  | no       | ARL login override, mainly for tests.                          |
 | `PUBLIC_API_URL`  | variable  | no       | Public API override (`https://api.deezer.com/2.0` by default). |
-| `V2_CACHE_TTL`    | variable  | no       | Edge cache lifetime for `/v2` responses in seconds. `0` disables it. Defaults to `60`. |
+| `V2_CACHE_TTL`    | variable  | no       | Edge cache lifetime for `/v2` responses in seconds. `0` disables it. Defaults to `300`. |
 
 Local development reads secrets from `.dev.vars` (git-ignored).
 
