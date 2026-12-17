@@ -4,6 +4,15 @@ import { DeezerAuthError, DeezerHttpError, DeezerTransportError } from "./errors
 const DEFAULT_AUTH_URL = "https://auth.deezer.com/login/arl";
 const REFRESH_MARGIN_SECONDS = 30;
 const AUTH_TIMEOUT_MS = 10_000;
+/**
+ * The ARL -> JWT exchange is the most rate-limited upstream call: a cold
+ * isolate has to perform it, and Cloudflare's shared egress IPs are often
+ * over Deezer's per-IP limit. The JWT itself is account-scoped, so it is
+ * shared through the Cache API (one call per colo instead of one per
+ * isolate) and the call is retried once before it is given up on.
+ */
+const SHARED_TOKEN_KEY = "https://internal.deezer-proxy/pipe-jwt";
+const AUTH_RETRY_DELAY_MS = 600;
 
 interface CachedToken {
   jwt: string;
@@ -17,6 +26,43 @@ let pendingToken: Promise<CachedToken> | undefined;
 export function resetTokenCacheForTests(): void {
   cachedToken = undefined;
   pendingToken = undefined;
+}
+
+function sharedCache(): Cache | undefined {
+  return typeof caches !== "undefined" ? caches.default : undefined;
+}
+
+async function readSharedToken(): Promise<CachedToken | undefined> {
+  const cache = sharedCache();
+  if (cache === undefined) return undefined;
+  try {
+    const hit = await cache.match(new Request(SHARED_TOKEN_KEY));
+    if (hit === undefined) return undefined;
+    const jwt = await hit.text();
+    if (jwt === "") return undefined;
+    const payload = decodeJwtPayload(jwt);
+    const expiresAt = payload["exp"];
+    if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) return undefined;
+    return { jwt, expiresAt };
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeSharedToken(token: CachedToken): Promise<void> {
+  const cache = sharedCache();
+  if (cache === undefined) return;
+  const maxAge = Math.max(1, Math.floor(token.expiresAt - Date.now() / 1000 - 60));
+  try {
+    await cache.put(
+      new Request(SHARED_TOKEN_KEY),
+      new Response(token.jwt, {
+        headers: { "Cache-Control": `public, max-age=${maxAge}` },
+      }),
+    );
+  } catch {
+    // A cache failure must never fail the request.
+  }
 }
 
 export function decodeJwtPayload(jwt: string): Record<string, unknown> {
@@ -77,6 +123,11 @@ async function fetchToken(env: Env): Promise<CachedToken> {
 
   if (!response.ok) {
     if (response.status === 429) {
+      // Log the upstream body: the rejection is usually a Cloudflare rate
+      // limit page, which says nothing useful in the response alone.
+      console.warn(
+        `[auth] upstream HTTP 429 retry-after=${response.headers.get("Retry-After")} body=${text.slice(0, 300)}`,
+      );
       throw new DeezerHttpError(429, "auth.deezer.com rate-limited the request.", {
         retryAfter: response.headers.get("Retry-After"),
       });
@@ -110,6 +161,7 @@ async function fetchToken(env: Env): Promise<CachedToken> {
 
   const token: CachedToken = { jwt, expiresAt };
   cachedToken = token;
+  void writeSharedToken(token);
   return token;
 }
 
@@ -134,10 +186,38 @@ export async function getPipeToken(
     cachedToken = undefined;
   }
 
-  pendingToken ??= fetchToken(env).finally(() => {
+  // A cold isolate reuses the JWT cached by its neighbours before it calls
+  // the rate-limited auth endpoint again.
+  if (options.forceRefresh !== true) {
+    const shared = await readSharedToken();
+    if (shared !== undefined && shared.expiresAt - REFRESH_MARGIN_SECONDS > now) {
+      cachedToken = shared;
+      return shared.jwt;
+    }
+  }
+
+  pendingToken ??= fetchTokenWithRetry(env).finally(() => {
     pendingToken = undefined;
   });
 
   const token = await pendingToken;
   return token.jwt;
+}
+
+/**
+ * Fetches the JWT, retrying once after a short pause when Deezer's edge
+ * rate-limits the exchange. The retry is bounded: a second rejection is
+ * surfaced to the caller as a 429.
+ */
+async function fetchTokenWithRetry(env: Env): Promise<CachedToken> {
+  try {
+    return await fetchToken(env);
+  } catch (error) {
+    if (!(error instanceof DeezerHttpError) || error.status !== 429) {
+      throw error;
+    }
+    console.warn("[auth] rate limited by the upstream, retrying once");
+    await new Promise((resolve) => setTimeout(resolve, AUTH_RETRY_DELAY_MS));
+    return fetchToken(env);
+  }
 }

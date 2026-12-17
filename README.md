@@ -146,22 +146,36 @@ Measured against the live Pipe endpoint, not guessed:
 
 - **Pipe does not throttle on request count.** A burst of 150 consecutive
   track-only searches and 40 full-catalog searches completed without a single
-  `429`.
-- **Pipe throttles on query cost.** Every response carries
+  `429` — from a normal IP.
+- **Pipe charges query cost.** Every response carries
   `extensions.queryCost`: a track-only search costs `180`, the full-catalog
   search costs `1352` — 7.5× more for the same request count. The shape of the
   query is what consumes the budget, which is why `/v2/search` selects only the
   sections the caller asked for.
-- **The throttle is a plain HTTP 429** without a GraphQL body. The proxy keeps
-  that status and forwards `Retry-After` instead of hiding it behind a `502`.
-- **Pipe can also report throttling inside a GraphQL body** (a rate-limit typed
-  error). Those are mapped to `429 upstream_rate_limited` as well, so clients
-  see the same status either way.
-- **Diagnostics.** Every failed Pipe call logs the upstream status and a
-  300-character body excerpt (`[pipe] upstream HTTP …`), because a bot check, a
-  throttle and a malformed query are otherwise indistinguishable from the
-  outside. Partial GraphQL errors that are not throttles — e.g.
-  `TrackMediaNotFoundException` for a single search hit, or
+- **The real limit is per IP, and Cloudflare Workers share egress IPs.**
+  From a Worker, `pipe.deezer.com` and `auth.deezer.com` reject a fraction of
+  the requests with a plain HTTP `429` (the edge's rate-limit page), while
+  `www.deezer.com` (`/v1`) and `api.deezer.com` (`/public`) answer normally
+  from the very same Worker. The same account, the same ARL and the same
+  queries succeed from a residential IP, and the rejected requests are
+  answered in ~300 ms instead of the usual ~500-1200 ms — the rejection
+  happens at the edge, before the query runs.
+- **How the proxy copes with it:**
+  - the ARL → JWT exchange is the most throttled call (a cold isolate has to
+    perform it), so the JWT is shared through the Cache API — one exchange per
+    colo instead of one per isolate — and the exchange is retried once after
+    600 ms;
+  - a throttled Pipe request is retried once after 600 ms;
+  - `/v2` responses are cached at the edge for 60 s (`V2_CACHE_TTL`), so
+    repeated lookups never reach the upstream;
+  - if the retry is throttled as well, the client still gets the honest
+    `429 upstream_rate_limited` with `Retry-After` — the proxy never rotates
+    identities to evade the limit.
+- **Diagnostics.** Every failed Pipe/auth call logs the upstream status and a
+  300-character body excerpt (`[pipe] upstream HTTP …`, `[auth] upstream HTTP
+  …`), because a bot check, a throttle and a malformed query are otherwise
+  indistinguishable from the outside. Partial GraphQL errors that are not
+  throttles — e.g. `TrackMediaNotFoundException` for a single search hit, or
   `UserAccessNotAllowedException` for catalog sections the account may not read
   — are logged and ignored when usable data came back with them.
 - The two upstreams throttle independently, so `/streamz/` looks the media token
@@ -234,6 +248,7 @@ curl "http://localhost:8787/public/tracks/3135556"
 | `PIPE_URL`        | variable  | no       | Upstream override, mainly for tests.                           |
 | `AUTH_URL`        | variable  | no       | ARL login override, mainly for tests.                          |
 | `PUBLIC_API_URL`  | variable  | no       | Public API override (`https://api.deezer.com/2.0` by default). |
+| `V2_CACHE_TTL`    | variable  | no       | Edge cache lifetime for `/v2` responses in seconds. `0` disables it. Defaults to `60`. |
 
 Local development reads secrets from `.dev.vars` (git-ignored).
 
@@ -258,7 +273,9 @@ npm run deploy
    `auth.deezer.com/login/arl`; gw-light uses the ARL cookie directly plus a
    `checkForm` session token from `deezer.getUserData`. Both tokens are cached
    per isolate with concurrent-refresh deduplication, and token-related failures
-   retry once. The public API needs no authentication.
+   retry once. The Pipe JWT is additionally shared through the Cache API, so a
+   cold isolate reuses its neighbours' token instead of hitting the
+   rate-limited auth endpoint again. The public API needs no authentication.
 5. Upstream responses are flattened into small REST resources (no `edges`/
    `node` nesting leaks into the API).
 6. Errors become RFC 9457 problem details.
@@ -344,7 +361,8 @@ npm run typecheck # tsc --noEmit
 Tests cover routing, validation, JWT decoding, secret comparison, mappers from
 all three upstreams, GraphQL document policy (media token only on track detail,
 lyrics only on the lyrics endpoints), OpenAPI ↔ route parity, the upstream
-rate-limit mapping, and end-to-end Worker behavior with mocked upstreams.
+throttling behaviour (retry, shared JWT, edge cache), and end-to-end Worker
+behavior with mocked upstreams.
 
 ## Extending the API
 

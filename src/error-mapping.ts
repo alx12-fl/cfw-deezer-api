@@ -62,8 +62,14 @@ export function mapError(error: unknown): ApiError {
 
   if (error instanceof DeezerHttpError) {
     if (error.status === 429) {
+      // Say which upstream refused the request: the ARL -> JWT exchange and
+      // the Pipe GraphQL API are throttled independently, and only the
+      // latter is reachable through the account's catalog.
+      const upstream = /auth\.deezer\.com/i.test(error.message)
+        ? "Deezer's authentication endpoint"
+        : "Deezer's Pipe API";
       return new ApiError(429, "upstream_rate_limited", {
-        detail: "Deezer rate-limited the request. Try again later.",
+        detail: `${upstream} rate-limited the request. This is a per-IP limit on Deezer's edge (Cloudflare Workers share egress IPs), so retrying shortly usually succeeds.`,
         ...(error.retryAfter === null ? {} : { headers: { "Retry-After": error.retryAfter } }),
       });
     }

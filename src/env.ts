@@ -16,6 +16,11 @@ export interface Env {
   /** Override for Deezer's public REST API (api.deezer.com/2.0). */
   PUBLIC_API_URL?: string;
   /**
+   * Lifetime in seconds of the edge cache for `/v2` responses. `0` disables
+   * the cache. Defaults to 60 seconds.
+   */
+  V2_CACHE_TTL?: string;
+  /**
    * Self service binding (same worker) used by /streamz/ to pull fixed-size
    * decrypted spans in separate invocations. Optional: without it, large
    * requests fall back to single-invocation decrypt streaming.

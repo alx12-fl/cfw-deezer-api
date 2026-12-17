@@ -397,14 +397,15 @@ describe("/streamz/ media-token fallback (v2 -> v1)", () => {
     const pipeCallsAfterFirst = calledUrls(fetchMock).filter((entry) =>
       entry.includes("pipe.deezer.com"),
     ).length;
-    expect(pipeCallsAfterFirst).toBe(1);
+    // The client retries a throttled request once before giving up.
+    expect(pipeCallsAfterFirst).toBe(2);
 
     // Second track: v2 is in backoff, so Pipe is not called again.
     await resolveTrackStreamUrl(env, "456");
     const pipeCallsAfterSecond = calledUrls(fetchMock).filter((entry) =>
       entry.includes("pipe.deezer.com"),
     ).length;
-    expect(pipeCallsAfterSecond).toBe(1);
+    expect(pipeCallsAfterSecond).toBe(2);
   });
 
   it("surfaces the v2 rate limit when the v1 fallback also fails", async () => {

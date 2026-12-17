@@ -17,6 +17,26 @@ import { streamzHandler } from "./handlers/streamz";
 
 const META_PATHS = new Set(["/", "/docs", "/openapi.yaml", "/healthz"]);
 
+/**
+ * Deezer's edge rate-limits Cloudflare's shared egress IPs, so a fraction of
+ * the `/v2` requests is rejected before it reaches Pipe. Caching the
+ * responses at the edge keeps repeated lookups off the upstream entirely.
+ * `V2_CACHE_TTL` (seconds, default 60, `0` disables) controls the lifetime.
+ */
+const DEFAULT_V2_CACHE_TTL_SECONDS = 60;
+
+function v2CacheTtl(env: Env): number {
+  const raw = env.V2_CACHE_TTL;
+  if (raw === undefined || raw.trim() === "") {
+    return DEFAULT_V2_CACHE_TTL_SECONDS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_V2_CACHE_TTL_SECONDS;
+  }
+  return Math.floor(parsed);
+}
+
 function finalize(response: Response, env: Env, requestId: string): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Request-Id", requestId);
@@ -117,7 +137,37 @@ export default {
         params: match.params,
       };
 
-      return finalize(await match.route.handler(context), env, requestId);
+      // Edge cache for the throttled namespace. Only successful GETs are
+      // stored, and the API key gate above always runs first.
+      const ttl = v2CacheTtl(env);
+      const cacheable =
+        request.method === "GET" && ttl > 0 && url.pathname.startsWith("/v2/");
+      const cache = cacheable && typeof caches !== "undefined" ? caches.default : undefined;
+
+      if (cache !== undefined) {
+        try {
+          const hit = await cache.match(request);
+          if (hit !== undefined) {
+            return finalize(hit, env, requestId);
+          }
+        } catch {
+          // A Cache API failure is a miss, not a request failure.
+        }
+      }
+
+      const response = await match.route.handler(context);
+
+      if (cache !== undefined && response.status === 200) {
+        try {
+          const forCache = response.clone();
+          forCache.headers.set("Cache-Control", `public, max-age=${ttl}`);
+          ctx.waitUntil(cache.put(request, forCache).catch(() => {}));
+        } catch {
+          // A cache failure must never fail the request.
+        }
+      }
+
+      return finalize(response, env, requestId);
     } catch (error) {
       const apiError = mapError(error);
       if (apiError.status >= 500) {
