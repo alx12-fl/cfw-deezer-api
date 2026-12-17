@@ -16,7 +16,8 @@ interface GraphQLPayload<T> {
   errors?: Array<{
     message?: unknown;
     path?: unknown;
-    extensions?: { code?: unknown } | null;
+    type?: unknown;
+    extensions?: { code?: unknown; type?: unknown } | null;
     code?: unknown;
   }> | null;
 }
@@ -24,6 +25,7 @@ interface GraphQLPayload<T> {
 interface RawFailure {
   message: string;
   code?: string;
+  type?: string;
   path?: Array<string | number>;
 }
 
@@ -31,6 +33,8 @@ function normalizeFailure(error: NonNullable<GraphQLPayload<unknown>["errors"]>[
   const message = typeof error.message === "string" ? error.message : "Unknown GraphQL error";
   const codeCandidate = error.extensions?.code ?? error.code;
   const code = typeof codeCandidate === "string" ? codeCandidate : undefined;
+  const typeCandidate = error.type ?? error.extensions?.type;
+  const type = typeof typeCandidate === "string" ? typeCandidate : undefined;
   const path = Array.isArray(error.path)
     ? error.path.filter(
         (entry): entry is string | number =>
@@ -40,6 +44,7 @@ function normalizeFailure(error: NonNullable<GraphQLPayload<unknown>["errors"]>[
 
   const failure: RawFailure = { message };
   if (code !== undefined) failure.code = code;
+  if (type !== undefined) failure.type = type;
   if (path !== undefined) failure.path = path;
   return failure;
 }
@@ -81,16 +86,23 @@ async function send(
   }
 }
 
+/** Result of one Pipe operation, including any GraphQL-level failures. */
+export interface PipeResult<T> {
+  data: T | null | undefined;
+  failures: readonly GraphQLFailure[];
+}
+
 /**
  * Executes one GraphQL operation against Deezer's Pipe endpoint and returns
- * its `data`. A single retry with a fresh JWT handles a token that was
- * invalidated before its advertised expiry.
+ * both its `data` and its GraphQL-level failures. Callers that need to tell
+ * "upstream refused this field" apart from "the resource does not exist"
+ * (the lyrics offer check) use this directly.
  */
-export async function pipeQuery<T>(
+export async function pipeQueryWithErrors<T>(
   env: Env,
   query: string,
   variables: Record<string, unknown>,
-): Promise<T> {
+): Promise<PipeResult<T>> {
   let response = await send(env, query, variables, false);
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel();
@@ -98,6 +110,18 @@ export async function pipeQuery<T>(
   }
 
   if (!response.ok) {
+    // Log the upstream status and a short body excerpt: Pipe's throttling
+    // and bot-check responses are the main cause of unexpected failures and
+    // are invisible without this.
+    let excerpt = "";
+    try {
+      excerpt = (await response.text()).slice(0, 300);
+    } catch {
+      excerpt = "";
+    }
+    console.warn(
+      `[pipe] upstream HTTP ${response.status} retry-after=${response.headers.get("Retry-After")} body=${excerpt}`,
+    );
     throw new DeezerHttpError(response.status, `Deezer Pipe API returned HTTP ${response.status}.`, {
       retryAfter: response.headers.get("Retry-After"),
     });
@@ -115,18 +139,36 @@ export async function pipeQuery<T>(
   const failures = (payload.errors ?? []).map(normalizeFailure);
 
   if (failures.length > 0) {
-    if (!hasUsefulData(payload.data)) {
-      throw new DeezerGraphQLError(failures);
-    }
     console.warn(
-      "Deezer Pipe API returned partial errors",
-      failures.map((failure) => failure.message),
+      "Deezer Pipe API returned errors",
+      failures.map((failure) => `${failure.type ?? failure.code ?? "error"}: ${failure.message}`),
     );
   }
 
-  if (payload.data === null || payload.data === undefined) {
-    throw new DeezerGraphQLError([{ message: "Deezer Pipe API returned no data." }]);
+  return { data: payload.data, failures };
+}
+
+/**
+ * Executes one GraphQL operation against Deezer's Pipe endpoint and returns
+ * its `data`. A single retry with a fresh JWT handles a token that was
+ * invalidated before its advertised expiry.
+ */
+export async function pipeQuery<T>(
+  env: Env,
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<T> {
+  const { data, failures } = await pipeQueryWithErrors<T>(env, query, variables);
+
+  if (failures.length > 0 && !hasUsefulData(data)) {
+    throw new DeezerGraphQLError(failures);
   }
 
-  return payload.data;
+  if (data === null || data === undefined) {
+    throw new DeezerGraphQLError(
+      failures.length > 0 ? failures : [{ message: "Deezer Pipe API returned no data." }],
+    );
+  }
+
+  return data;
 }

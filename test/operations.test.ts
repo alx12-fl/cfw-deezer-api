@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ALL_OPERATION_DOCUMENTS,
+  LYRICS_QUERY,
+  LYRICS_SYNCED_QUERY,
   SEARCH_SECTIONS,
   searchQuery,
   TRACK_QUERY,
@@ -13,14 +15,28 @@ describe("GraphQL operations", () => {
         continue;
       }
       expect(document).not.toMatch(/\bmedia\b/);
-      expect(document).not.toMatch(/\blyrics\b/);
       expect(document).not.toMatch(/\btoken\b/);
+      // Lyrics live on their own endpoints, never inside another query.
+      if (document === LYRICS_QUERY || document === LYRICS_SYNCED_QUERY) {
+        continue;
+      }
+      expect(document).not.toMatch(/\blyrics\b/);
     }
   });
 
   it("requests media token for track detail only", () => {
     expect(TRACK_QUERY).toContain("media {");
     expect(TRACK_QUERY).toContain("token");
+  });
+
+  it("keeps the lyrics queries free of media tokens", () => {
+    for (const document of [LYRICS_QUERY, LYRICS_SYNCED_QUERY]) {
+      expect(document).not.toMatch(/\bmedia\b/);
+      expect(document).not.toMatch(/\btoken\b/);
+      expect(document).toContain("lyrics {");
+    }
+    expect(LYRICS_QUERY).toContain("synchronizedWordByWordLines");
+    expect(LYRICS_QUERY).toContain("words {");
   });
 
   it("selects only the requested search sections", () => {

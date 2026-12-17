@@ -257,6 +257,22 @@ export async function resolveMediaUrl(env: Env, trackToken: string): Promise<str
   }
 }
 
+/** gw-light's `song.getLyrics` payload. */
+export interface GwLyricsResult {
+  lyrics?: string | null;
+  LYRICS?: string | null;
+  LYRICS_ID?: string | number | null;
+}
+
+/**
+ * Fetches the lyrics of a track from the legacy gw-light upstream.
+ * Throws a GwApiError when gw-light refuses (no lyrics id for the track in
+ * the session's country, or the account's offer does not include lyrics).
+ */
+export async function getGwLyrics(env: Env, trackId: string): Promise<GwLyricsResult> {
+  return gwCall<GwLyricsResult>(env, "song.getLyrics", { SNG_ID: trackId });
+}
+
 /**
  * Calls a gw-light.php method and returns its `results` payload.
  * A token-related error retries once with a fresh session token.

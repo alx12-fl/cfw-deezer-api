@@ -2,10 +2,14 @@
 
 > Source: [github.com/alx12-fl/cfw-deezer-api](https://github.com/alx12-fl/cfw-deezer-api)
 
-A metadata-only REST API in front of two Deezer upstreams, running on
-**Cloudflare Workers**: the **Pipe GraphQL** endpoint under `/v2` and the legacy
-**gw-light.php** API under `/v1`. The entire REST surface is described by an
-**OpenAPI 3.1** document, served by the Worker itself.
+A metadata-only REST API in front of three Deezer upstreams, running on
+**Cloudflare Workers**: the **Pipe GraphQL** endpoint under `/v2`, the legacy
+**gw-light.php** API under `/v1`, and Deezer's **public REST API** under
+`/public`. The entire REST surface is described by an **OpenAPI 3.1** document,
+served by the Worker itself.
+
+The three namespaces are strictly separate: each one only ever talks to its own
+upstream, and no field is borrowed across namespaces.
 
 - `openapi.yaml` is the source of truth for the API contract.
 - `GET /docs` serves interactive Swagger UI.
@@ -20,6 +24,7 @@ A metadata-only REST API in front of two Deezer upstreams, running on
 | ------ | ---------------------------------- | ---------------------- |
 | GET    | `/v1/search`                       | `gwSearch`             |
 | GET    | `/v1/tracks/{trackId}`             | `gwGetTrack`           |
+| GET    | `/v1/lyrics/{trackId}`             | `gwGetLyrics`          |
 | GET    | `/v1/albums/{albumId}`             | `gwGetAlbum`           |
 | GET    | `/v1/albums/{albumId}/tracks`       | `gwListAlbumTracks`    |
 | GET    | `/v1/artists/{artistId}`            | `gwGetArtist`          |
@@ -36,6 +41,7 @@ A metadata-only REST API in front of two Deezer upstreams, running on
 | ------ | ---------------------------------- | --------------------- |
 | GET    | `/v2/search`                       | `search`              |
 | GET    | `/v2/tracks/{trackId}`             | `getTrack`            |
+| GET    | `/v2/lyrics/{trackId}`             | `getLyrics`           |
 | GET    | `/v2/albums/{albumId}`             | `getAlbum`            |
 | GET    | `/v2/albums/{albumId}/tracks`       | `listAlbumTracks`     |
 | GET    | `/v2/artists/{artistId}`            | `getArtist`           |
@@ -54,6 +60,35 @@ A metadata-only REST API in front of two Deezer upstreams, running on
 | GET    | `/v2/audiobooks/{audiobookId}`      | `getAudiobook`        |
 | GET    | `/v2/audiobooks/{audiobookId}/chapters` | `listAudiobookChapters` |
 | GET    | `/v2/audiobook-chapters/{chapterId}` | `getAudiobookChapter` |
+
+### `/public` — Deezer public REST API
+
+No authentication, no ARL, no rate-limit drama: this is `api.deezer.com/2.0`
+behind the same REST contract.
+
+| Method | Path                                      | Operation                 |
+| ------ | ----------------------------------------- | ------------------------- |
+| GET    | `/public/search`                          | `publicSearch`            |
+| GET    | `/public/tracks/{trackId}`                | `publicGetTrack`          |
+| GET    | `/public/albums/{albumId}`                | `publicGetAlbum`          |
+| GET    | `/public/albums/{albumId}/tracks`         | `publicListAlbumTracks`   |
+| GET    | `/public/artists/{artistId}`              | `publicGetArtist`         |
+| GET    | `/public/artists/{artistId}/albums`       | `publicListArtistAlbums`  |
+| GET    | `/public/artists/{artistId}/top-tracks`   | `publicListArtistTopTracks` |
+| GET    | `/public/artists/{artistId}/related`      | `publicListArtistRelated` |
+| GET    | `/public/artists/{artistId}/radio`        | `publicListArtistRadio`   |
+| GET    | `/public/playlists/{playlistId}`          | `publicGetPlaylist`       |
+| GET    | `/public/playlists/{playlistId}/tracks`   | `publicListPlaylistTracks` |
+| GET    | `/public/genres/{genreId}`                | `publicGetGenre`          |
+| GET    | `/public/charts/tracks`                   | `publicListChartTracks`   |
+| GET    | `/public/charts/playlists`                | `publicListChartPlaylists` |
+| GET    | `/public/podcasts/{podcastId}`            | `publicGetPodcast`        |
+| GET    | `/public/podcasts/{podcastId}/episodes`   | `publicListPodcastEpisodes` |
+| GET    | `/public/editorial/{editorialId}`         | `publicGetEditorial`      |
+
+The public API is the only namespace that exposes the catalog without the
+account's permissions, so it is also the only one that reports BPM for list
+endpoints (`bpm`, `gain`).
 
 ### Meta
 
@@ -76,13 +111,62 @@ so requests go straight to v1.
 
 List endpoints accept `limit` (1-100, default 25) and `after` (the
 `page.nextCursor` from the previous response). For `/v1` list endpoints `after`
-is a numeric offset; for `/v2` it is an opaque Pipe cursor.
+is a numeric offset; for `/v2` it is an opaque Pipe cursor. The `/public`
+endpoints paginate by a numeric `index` instead (their `page.nextCursor` is the
+next offset to pass to `index`).
 
 The `/v1` adapter maps gw-light responses field by field. Track detail includes
-`streamUrl` and `mediaToken` when gw-light provides them; lyrics are not exposed
-by this proxy (use an external service such as LRCLIB). The gw-light method/field
-mapping is best-effort against an
-undocumented internal API.
+`streamUrl` and `mediaToken` when gw-light provides them. gw-light exposes no BPM
+field at all, so `/v1` always reports `bpm: null`; the BPM of a track is
+available under `/v2/tracks/{trackId}` and `/public/tracks/{trackId}`. The
+gw-light method/field mapping is best-effort against an undocumented internal
+API.
+
+### Lyrics
+
+Lyrics are an **offer-gated** Deezer feature: the account needs an offer that
+includes them. They are exposed on their own endpoints so that a missing offer
+never breaks track metadata:
+
+| Endpoint              | Upstream   | Payload                                                        |
+| --------------------- | ---------- | -------------------------------------------------------------- |
+| `/v1/lyrics/{trackId}` | gw-light   | plain text only (`synchronizedLines` is always empty)          |
+| `/v2/lyrics/{trackId}` | Pipe GraphQL | plain text + synchronized lines + word-by-word timelines      |
+
+Failure modes are explicit:
+
+- `403 lyrics_not_available` — the account's offer does not include lyrics.
+  On `/v2` the synchronized timelines are requested separately and are still
+  returned when the upstream resolves them on their own (the text stays `null`).
+- `404 lyrics_not_found` — the track has no lyrics in the account's country.
+
+### Rate limiting on the `/v2` (Pipe) upstream
+
+Measured against the live Pipe endpoint, not guessed:
+
+- **Pipe does not throttle on request count.** A burst of 150 consecutive
+  track-only searches and 40 full-catalog searches completed without a single
+  `429`.
+- **Pipe throttles on query cost.** Every response carries
+  `extensions.queryCost`: a track-only search costs `180`, the full-catalog
+  search costs `1352` — 7.5× more for the same request count. The shape of the
+  query is what consumes the budget, which is why `/v2/search` selects only the
+  sections the caller asked for.
+- **The throttle is a plain HTTP 429** without a GraphQL body. The proxy keeps
+  that status and forwards `Retry-After` instead of hiding it behind a `502`.
+- **Pipe can also report throttling inside a GraphQL body** (a rate-limit typed
+  error). Those are mapped to `429 upstream_rate_limited` as well, so clients
+  see the same status either way.
+- **Diagnostics.** Every failed Pipe call logs the upstream status and a
+  300-character body excerpt (`[pipe] upstream HTTP …`), because a bot check, a
+  throttle and a malformed query are otherwise indistinguishable from the
+  outside. Partial GraphQL errors that are not throttles — e.g.
+  `TrackMediaNotFoundException` for a single search hit, or
+  `UserAccessNotAllowedException` for catalog sections the account may not read
+  — are logged and ignored when usable data came back with them.
+- The two upstreams throttle independently, so `/streamz/` looks the media token
+  up on `/v2` first and falls back to `/v1`, skipping `/v2` for 60 seconds
+  after a rate limit.
 
 `/v1/search` uses `deezer.pageSearch` and covers tracks, albums, artists,
 playlists, podcasts, episodes and livestreams. gw-light has no audiobook search
@@ -93,15 +177,24 @@ caps non-track sections at 20 results per call.
 exposes audiobooks as first-class entities under `/v2/audiobooks`. Neither
 upstream offers audiobook search.
 
+`/public/search` returns the public API's mixed result list; every item is
+mapped into the matching section (`tracks`, `albums`, `artists`, `playlists`,
+`podcasts`).
+
 ### Verification status
 
 - **gw-light methods** were checked against the live endpoint with an anonymous
   session: `deezer.pageSearch`, `deezer.pageAlbum`, `deezer.pageArtist`,
-  `deezer.pagePlaylist`, `song.getData`, `song.getListByAlbum` and
-  `genre.getData` all respond as mapped here.
+  `deezer.pagePlaylist`, `song.getData`, `song.getListByAlbum`,
+  `song.getLyrics` and `genre.getData` all respond as mapped here.
 - **Pipe operations** are checked against Pipe's introspected GraphQL schema and
-  covered by document-policy tests. They cannot be executed here without an
-  authenticated ARL.
+  covered by document-policy tests. The lyrics fields (`lyrics`,
+  `hasSynchronizedLyrics`, `synchronizedLines`, `synchronizedWordByWordLines`)
+  were verified with a live introspection query.
+- **The public API** surface was verified live: search, track, album (+tracks),
+  artist (+albums/top/related/radio), playlist (+tracks), genre, chart
+  tracks/playlists, podcast (+episodes) and editorial all answer as mapped.
+  `/genre/{id}/albums` does not exist upstream and is not exposed.
 - Charts are subject to Deezer's first-party access restrictions; the endpoint
   returns a clear upstream error if the account is not granted access.
 
@@ -127,6 +220,8 @@ Then open `http://localhost:8787/docs`.
 curl "http://localhost:8787/v2/search?q=daft%20punk&type=artist"
 curl "http://localhost:8787/v2/tracks/3135556"
 curl "http://localhost:8787/v2/albums/302127/tracks?limit=10"
+curl "http://localhost:8787/v2/lyrics/3135556"
+curl "http://localhost:8787/public/tracks/3135556"
 ```
 
 ## Configuration
@@ -138,6 +233,7 @@ curl "http://localhost:8787/v2/albums/302127/tracks?limit=10"
 | `CORS_ORIGIN`     | variable  | no       | `Access-Control-Allow-Origin` value. Defaults to `*`.           |
 | `PIPE_URL`        | variable  | no       | Upstream override, mainly for tests.                           |
 | `AUTH_URL`        | variable  | no       | ARL login override, mainly for tests.                          |
+| `PUBLIC_API_URL`  | variable  | no       | Public API override (`https://api.deezer.com/2.0` by default). |
 
 Local development reads secrets from `.dev.vars` (git-ignored).
 
@@ -155,21 +251,23 @@ npm run deploy
 1. A request hits the Worker and is matched against the route table.
 2. Query/path parameters are validated; invalid input returns `400` before any
    upstream call.
-3. The handler runs a fixed upstream call: a GraphQL operation for `/v2`, or a
-   named `gw-light.php` method for `/v1`.
+3. The handler runs a fixed upstream call: a GraphQL operation for `/v2`, a named
+   `gw-light.php` method for `/v1`, or a REST call to `api.deezer.com/2.0` for
+   `/public`.
 4. Deezer authentication happens server-side. Pipe uses an ARL → JWT exchange at
    `auth.deezer.com/login/arl`; gw-light uses the ARL cookie directly plus a
    `checkForm` session token from `deezer.getUserData`. Both tokens are cached
    per isolate with concurrent-refresh deduplication, and token-related failures
-   retry once.
+   retry once. The public API needs no authentication.
 5. Upstream responses are flattened into small REST resources (no `edges`/
    `node` nesting leaks into the API).
 6. Errors become RFC 9457 problem details.
 
 There is **no arbitrary GraphQL passthrough**: only the operations in
 `src/deezer/operations.ts` can be executed. Track detail endpoints expose
-`streamUrl` and `mediaToken` when the upstream provides them. Lyrics are not
-exposed (handled externally, e.g. via LRCLIB / lrc.red).
+`streamUrl` and `mediaToken` when the upstream provides them. Lyrics are only
+available on their own endpoints (`/v1/lyrics/{trackId}`, `/v2/lyrics/{trackId}`)
+and never break a track request when the account has no lyrics offer.
 
 ### Response shapes
 
@@ -228,6 +326,7 @@ deezer-proxy/
 │   │   ├── mappers.ts        # GraphQL nodes -> REST DTOs
 │   │   ├── types.ts          # REST DTO types
 │   │   └── errors.ts         # Upstream error classes
+│   ├── public/               # api.deezer.com/2.0 client + mappers + types
 │   └── gw/
 │       ├── client.ts         # gw-light.php client + session token cache
 │       ├── mappers.ts        # gw-light nodes -> REST DTOs
@@ -243,13 +342,14 @@ npm run typecheck # tsc --noEmit
 ```
 
 Tests cover routing, validation, JWT decoding, secret comparison, mappers from
-both upstreams, GraphQL document policy (media token only on track detail), OpenAPI ↔
-route parity, and end-to-end Worker behavior with mocked upstreams.
+all three upstreams, GraphQL document policy (media token only on track detail,
+lyrics only on the lyrics endpoints), OpenAPI ↔ route parity, the upstream
+rate-limit mapping, and end-to-end Worker behavior with mocked upstreams.
 
 ## Extending the API
 
-1. Add or adjust an upstream call in `src/deezer/operations.ts` (Pipe) or
-   `src/gw/client.ts` callers (gw-light).
+1. Add or adjust an upstream call in `src/deezer/operations.ts` (Pipe),
+   `src/gw/client.ts` callers (gw-light) or `src/public/client.ts` (public API).
 2. Add the mapper/DTO in the matching `mappers.ts` and `types.ts`.
 3. Add a handler in `src/handlers/`.
 4. Register the route in `src/routes.ts`.

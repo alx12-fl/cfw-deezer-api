@@ -41,8 +41,9 @@ describe("OpenAPI specification", () => {
   });
 
   it("has no undocumented versioned paths", () => {
+    const namespaces = ["/v1/", "/v2/", "/public/"];
     const documented = Object.keys(spec.paths)
-      .filter((path) => path.startsWith("/v1/") || path.startsWith("/v2/"))
+      .filter((path) => namespaces.some((namespace) => path.startsWith(namespace)))
       .sort();
     const implemented = routes.map((route) => openApiPathFor(route.pattern)).sort();
     expect(documented).toEqual(implemented);

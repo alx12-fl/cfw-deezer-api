@@ -173,6 +173,8 @@ export async function gwTrackHandler({ env, params }: RequestContext): Promise<R
     throw notFound("Track", trackId);
   }
 
+  // gw-light has no BPM field, so /v1/ reports bpm: null rather than
+  // borrowing it from another upstream: the namespaces stay separate.
   const streamUrl = track.mediaToken ? await resolveMediaUrl(env, track.mediaToken) : null;
 
   return json({ data: { ...track, streamUrl: streamUrl ?? null } });

@@ -13,6 +13,7 @@ import {
   audiobookHandler,
 } from "./handlers/audiobooks";
 import { chartsHandler } from "./handlers/charts";
+import { gwLyricsHandler, lyricsHandler } from "./handlers/lyrics";
 import { livestreamHandler } from "./handlers/livestreams";
 import {
   podcastEpisodeHandler,
@@ -33,6 +34,25 @@ import {
   gwTrackHandler,
 } from "./handlers/gw";
 import { playlistHandler, playlistTracksHandler } from "./handlers/playlists";
+import {
+  publicAlbumHandler,
+  publicAlbumTracksHandler,
+  publicArtistAlbumsHandler,
+  publicArtistHandler,
+  publicArtistRadioHandler,
+  publicArtistRelatedHandler,
+  publicArtistTopTracksHandler,
+  publicChartPlaylistsHandler,
+  publicChartTracksHandler,
+  publicEditorialHandler,
+  publicGenreHandler,
+  publicPlaylistHandler,
+  publicPlaylistTracksHandler,
+  publicPodcastEpisodesHandler,
+  publicPodcastHandler,
+  publicSearchHandler,
+  publicTrackHandler,
+} from "./handlers/public";
 import { searchHandler } from "./handlers/search";
 import { trackHandler, trackRelatedHandler } from "./handlers/tracks";
 import { badRequest } from "./http";
@@ -110,6 +130,18 @@ export const routes: readonly Route[] = [
     pattern: "/v1/playlists/:playlistId/tracks",
     operationId: "gwListPlaylistTracks",
     handler: gwPlaylistTracksHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/v1/lyrics/:trackId",
+    operationId: "gwGetLyrics",
+    handler: gwLyricsHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/v2/lyrics/:trackId",
+    operationId: "getLyrics",
+    handler: lyricsHandler,
   },
   {
     method: "GET",
@@ -230,6 +262,108 @@ export const routes: readonly Route[] = [
     pattern: "/v2/audiobook-chapters/:chapterId",
     operationId: "getAudiobookChapter",
     handler: audiobookChapterHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/search",
+    operationId: "publicSearch",
+    handler: publicSearchHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/tracks/:trackId",
+    operationId: "publicGetTrack",
+    handler: publicTrackHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/albums/:albumId",
+    operationId: "publicGetAlbum",
+    handler: publicAlbumHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/albums/:albumId/tracks",
+    operationId: "publicListAlbumTracks",
+    handler: publicAlbumTracksHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/artists/:artistId",
+    operationId: "publicGetArtist",
+    handler: publicArtistHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/artists/:artistId/albums",
+    operationId: "publicListArtistAlbums",
+    handler: publicArtistAlbumsHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/artists/:artistId/top-tracks",
+    operationId: "publicListArtistTopTracks",
+    handler: publicArtistTopTracksHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/artists/:artistId/related",
+    operationId: "publicListArtistRelated",
+    handler: publicArtistRelatedHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/artists/:artistId/radio",
+    operationId: "publicListArtistRadio",
+    handler: publicArtistRadioHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/playlists/:playlistId",
+    operationId: "publicGetPlaylist",
+    handler: publicPlaylistHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/playlists/:playlistId/tracks",
+    operationId: "publicListPlaylistTracks",
+    handler: publicPlaylistTracksHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/genres/:genreId",
+    operationId: "publicGetGenre",
+    handler: publicGenreHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/charts/tracks",
+    operationId: "publicListChartTracks",
+    handler: publicChartTracksHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/charts/playlists",
+    operationId: "publicListChartPlaylists",
+    handler: publicChartPlaylistsHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/podcasts/:podcastId",
+    operationId: "publicGetPodcast",
+    handler: publicPodcastHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/podcasts/:podcastId/episodes",
+    operationId: "publicListPodcastEpisodes",
+    handler: publicPodcastEpisodesHandler,
+  },
+  {
+    method: "GET",
+    pattern: "/public/editorial/:editorialId",
+    operationId: "publicGetEditorial",
+    handler: publicEditorialHandler,
   },
 ];
 

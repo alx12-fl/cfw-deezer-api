@@ -16,6 +16,27 @@ function looksNotFound(failure: GraphQLFailure): boolean {
   return /not found|does not exist|no such|could not be found/i.test(failure.message);
 }
 
+/**
+ * Pipe reports throttling in several shapes: an HTTP 429, a GraphQL error
+ * typed as a rate limit, or a plain message. All of them mean "slow down",
+ * so they map to 429 rather than a generic 502.
+ */
+function looksRateLimited(failure: GraphQLFailure): boolean {
+  const marker = `${failure.type ?? ""} ${failure.code ?? ""}`;
+  if (/RATE.?LIMIT|TOO_MANY_REQUEST|THROTTL/i.test(marker)) {
+    return true;
+  }
+  return /rate.?limit|too many requests|throttl/i.test(failure.message);
+}
+
+/** Deezer's offer check for the lyrics body (Premium-only content). */
+function looksLyricsUnavailable(failure: GraphQLFailure): boolean {
+  if (/LyricsContentNotAvailable/i.test(`${failure.type ?? ""} ${failure.code ?? ""}`)) {
+    return true;
+  }
+  return /lyrics content is not available/i.test(failure.message);
+}
+
 export function mapError(error: unknown): ApiError {
   if (error instanceof ApiError) {
     return error;
@@ -57,6 +78,16 @@ export function mapError(error: unknown): ApiError {
   }
 
   if (error instanceof DeezerGraphQLError) {
+    if (error.failures.some(looksLyricsUnavailable)) {
+      return new ApiError(403, "lyrics_not_available", {
+        detail: "Lyrics content is not available with your offer.",
+      });
+    }
+    if (error.failures.some(looksRateLimited)) {
+      return new ApiError(429, "upstream_rate_limited", {
+        detail: "Deezer's Pipe API rate-limited the request. Try again later.",
+      });
+    }
     if (error.failures.some(looksNotFound)) {
       return new ApiError(404, "not_found", {
         detail: "The requested Deezer resource was not found.",
@@ -68,6 +99,16 @@ export function mapError(error: unknown): ApiError {
   }
 
   if (error instanceof GwApiError) {
+    if (/lyrics content is not available/i.test(error.message)) {
+      return new ApiError(403, "lyrics_not_available", {
+        detail: "Lyrics content is not available with your offer.",
+      });
+    }
+    if (/no lyrics id|lyrics (?:were )?not found|no lyrics for/i.test(error.message)) {
+      return new ApiError(404, "lyrics_not_found", {
+        detail: "No lyrics are available for this track.",
+      });
+    }
     if (/REQUEST_ERROR/i.test(error.message)) {
       return new ApiError(400, "invalid_request", {
         detail: "Deezer's gw-light API rejected the request parameters.",

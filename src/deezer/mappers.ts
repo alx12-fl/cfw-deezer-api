@@ -11,6 +11,7 @@ import type {
   EntityRef,
   ListResponse,
   Livestream,
+  Lyrics,
   NamedRef,
   Page,
   Playlist,
@@ -171,6 +172,8 @@ export function mapTrack(node: TrackNode): Track {
     isrc: node.ISRC ?? null,
     trackNumber: diskInfo?.trackNumber ?? null,
     diskNumber: diskInfo?.diskNumber ?? null,
+    bpm: node.bpm ?? null,
+    gain: node.gain ?? null,
     artists: mapContributors(node.contributors),
     album:
       node.album === null || node.album === undefined
@@ -208,13 +211,72 @@ export function mapTrackDetail(node: TrackNode): TrackDetail {
     ...mapTrack(node),
     releaseDate: node.releaseDate ?? null,
     popularity: node.popularity ?? null,
-    bpm: node.bpm ?? null,
-    gain: node.gain ?? null,
     /** Pipe GraphQL Track does not expose a direct playable URL; resolving one
      * requires a separate media.get_url call outside this proxy's scope. */
     streamUrl: null,
     mediaToken: node.media?.token?.payload ?? null,
     contributors: mapCredits(node.credits ?? node.contributors),
+  };
+}
+
+/** Pipe's `Lyrics` object (every field is optional on the wire). */
+export interface LyricsNode {
+  id?: string | null;
+  text?: string | null;
+  copyright?: string | null;
+  writers?: string | null;
+  licence?: string | null;
+  synchronizedLines?: ReadonlyArray<{
+    lrcTimestamp?: string | null;
+    line?: string | null;
+    lineTranslated?: string | null;
+    milliseconds?: number | null;
+    duration?: number | null;
+  } | null> | null;
+  synchronizedWordByWordLines?: ReadonlyArray<{
+    start?: number | null;
+    end?: number | null;
+    words?: ReadonlyArray<{
+      start?: number | null;
+      end?: number | null;
+      word?: string | null;
+    } | null> | null;
+  } | null> | null;
+}
+
+export function mapLyrics(node: LyricsNode | null | undefined): Lyrics | null {
+  if (node === null || node === undefined || node.id === null || node.id === undefined) {
+    return null;
+  }
+
+  return {
+    id: String(node.id),
+    text: node.text ?? null,
+    copyright: node.copyright ?? null,
+    writers: node.writers ?? null,
+    licence: node.licence ?? null,
+    synchronizedLines: (node.synchronizedLines ?? [])
+      .filter((line): line is NonNullable<typeof line> => line !== null && line !== undefined)
+      .map((line) => ({
+        lrcTimestamp: line.lrcTimestamp ?? null,
+        line: line.line ?? "",
+        lineTranslated: line.lineTranslated ?? null,
+        milliseconds: line.milliseconds ?? null,
+        duration: line.duration ?? null,
+      })),
+    synchronizedWordByWordLines: (node.synchronizedWordByWordLines ?? [])
+      .filter((line): line is NonNullable<typeof line> => line !== null && line !== undefined)
+      .map((line) => ({
+        start: line.start ?? null,
+        end: line.end ?? null,
+        words: (line.words ?? [])
+          .filter((word): word is NonNullable<typeof word> => word !== null && word !== undefined)
+          .map((word) => ({
+            start: word.start ?? null,
+            end: word.end ?? null,
+            text: word.word ?? "",
+          })),
+      })),
   };
 }
 

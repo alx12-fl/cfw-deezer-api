@@ -3,19 +3,26 @@ info:
   title: Deezer Pipe Proxy
   version: 2.2.1
   description: |
-    A metadata-only REST facade over two Deezer upstreams, designed to run on
+    A metadata-only REST facade over three Deezer upstreams, designed to run on
     Cloudflare Workers:
 
     * `/v2` maps Deezer's Pipe GraphQL API (`https://pipe.deezer.com/api`).
     * `/v1` maps the legacy `gw-light.php` API.
+    * `/public` maps Deezer's public REST API (`https://api.deezer.com/2.0`),
+      which needs no authentication.
+
+    The namespaces are strictly separate: each one only ever talks to its own
+    upstream.
 
     * Deezer authentication happens server-side with an ARL secret. Clients
       never see Deezer credentials.
     * Responses are JSON. Errors use RFC 9457 problem details
       (`application/problem+json`).
     * Track detail (`/v1/tracks/{trackId}` and `/v2/tracks/{trackId}`) exposes
-      `streamUrl` and `mediaToken` when the upstream provides them. Lyrics are
-      not exposed (use an external lyrics service such as LRCLIB).
+      `streamUrl` and `mediaToken` when the upstream provides them.
+    * Lyrics live on their own endpoints (`/v1/lyrics/{trackId}` and
+      `/v2/lyrics/{trackId}`). They are an offer-gated Deezer feature, so
+      accounts without the matching offer get `403 lyrics_not_available`.
     * If the deployment sets `PROXY_API_KEY`, send it as
       `Authorization: Bearer <key>` or `X-Api-Key: <key>`.
     * This project is not affiliated with Deezer. Both upstream APIs are
@@ -38,6 +45,11 @@ tags:
   - name: Genres
   - name: Legacy
     description: Endpoints backed by the legacy gw-light.php API.
+  - name: Public
+    description: |
+      Endpoints backed by Deezer's public REST API (api.deezer.com/2.0).
+      They need no authentication and expose the catalog as the public API
+      returns it, including fields the authenticated upstreams hide.
   - name: Meta
 security:
   - {}
@@ -117,6 +129,46 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v1/lyrics/{trackId}:
+    get:
+      tags: [Legacy]
+      operationId: gwGetLyrics
+      summary: Get a track's lyrics (gw-light)
+      description: |
+        Returns the plain lyrics text from the legacy gw-light upstream.
+        gw-light has no synchronized timelines, so `synchronizedLines` and
+        `synchronizedWordByWordLines` are always empty here.
+
+        Lyrics are an offer-gated feature: accounts without the matching
+        Deezer offer get `403 lyrics_not_available`, and tracks without
+        lyrics in the session's country get `404 lyrics_not_found`.
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: The lyrics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LyricsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Lyrics are not included in the account's offer.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: No lyrics are available for this track.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         default:
           $ref: "#/components/responses/Problem"
   /v1/albums/{albumId}:
@@ -424,6 +476,47 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /v2/lyrics/{trackId}:
+    get:
+      tags: [Tracks]
+      operationId: getLyrics
+      summary: Get a track's lyrics
+      description: |
+        Returns the lyrics from the Pipe GraphQL upstream, including the
+        synchronized (LRC-style) and word-by-word timelines when Deezer
+        provides them.
+
+        Lyrics are an offer-gated feature: accounts without the matching
+        Deezer offer get `403 lyrics_not_available` (the synchronized
+        timelines are still returned when they resolve on their own), and
+        tracks without lyrics get `404 lyrics_not_found`.
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: The lyrics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LyricsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Lyrics are not included in the account's offer.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: No lyrics are available for this track.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         default:
           $ref: "#/components/responses/Problem"
   /v2/tracks/{trackId}/related:
@@ -887,6 +980,411 @@ paths:
           $ref: "#/components/responses/NotFound"
         default:
           $ref: "#/components/responses/Problem"
+  /public/search:
+    get:
+      tags: [Public]
+      operationId: publicSearch
+      summary: Search Deezer's catalog (public API)
+      description: |
+        Searches Deezer's public REST API. The public API returns one mixed
+        result list; every item is mapped into the matching section
+        (`tracks`, `albums`, `artists`, `playlists`).
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: The search terms.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: Search results.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicSearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: The public API rate-limited the request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/tracks/{trackId}:
+    get:
+      tags: [Public]
+      operationId: publicGetTrack
+      summary: Get a track (public API)
+      parameters:
+        - $ref: "#/components/parameters/TrackId"
+      responses:
+        "200":
+          description: The track.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/albums/{albumId}:
+    get:
+      tags: [Public]
+      operationId: publicGetAlbum
+      summary: Get an album (public API)
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+      responses:
+        "200":
+          description: The album.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/albums/{albumId}/tracks:
+    get:
+      tags: [Public]
+      operationId: publicListAlbumTracks
+      summary: List an album's tracks (public API)
+      parameters:
+        - $ref: "#/components/parameters/AlbumId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The album's tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/artists/{artistId}:
+    get:
+      tags: [Public]
+      operationId: publicGetArtist
+      summary: Get an artist (public API)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+      responses:
+        "200":
+          description: The artist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/artists/{artistId}/albums:
+    get:
+      tags: [Public]
+      operationId: publicListArtistAlbums
+      summary: List an artist's albums (public API)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The artist's albums.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlbumListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/artists/{artistId}/top-tracks:
+    get:
+      tags: [Public]
+      operationId: publicListArtistTopTracks
+      summary: List an artist's top tracks (public API)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The artist's top tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/artists/{artistId}/related:
+    get:
+      tags: [Public]
+      operationId: publicListArtistRelated
+      summary: List related artists (public API)
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: Related artists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/artists/{artistId}/radio:
+    get:
+      tags: [Public]
+      operationId: publicListArtistRadio
+      summary: List an artist's radio tracks (public API)
+      description: |
+        The public API returns the radio selection as a single unpaged list,
+        so `page.hasNextPage` is always `false`.
+      parameters:
+        - $ref: "#/components/parameters/ArtistId"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: The radio tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/playlists/{playlistId}:
+    get:
+      tags: [Public]
+      operationId: publicGetPlaylist
+      summary: Get a playlist (public API)
+      parameters:
+        - $ref: "#/components/parameters/PlaylistId"
+      responses:
+        "200":
+          description: The playlist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaylistResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/playlists/{playlistId}/tracks:
+    get:
+      tags: [Public]
+      operationId: publicListPlaylistTracks
+      summary: List a playlist's tracks (public API)
+      parameters:
+        - $ref: "#/components/parameters/PlaylistId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The playlist's tracks.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/genres/{genreId}:
+    get:
+      tags: [Public]
+      operationId: publicGetGenre
+      summary: Get a genre (public API)
+      parameters:
+        - $ref: "#/components/parameters/GenreId"
+      responses:
+        "200":
+          description: The genre.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicGenreResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/charts/tracks:
+    get:
+      tags: [Public]
+      operationId: publicListChartTracks
+      summary: List the worldwide track chart (public API)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The chart entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicChartTrackListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/charts/playlists:
+    get:
+      tags: [Public]
+      operationId: publicListChartPlaylists
+      summary: List the worldwide playlist chart (public API)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The chart playlists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaylistListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/podcasts/{podcastId}:
+    get:
+      tags: [Public]
+      operationId: publicGetPodcast
+      summary: Get a podcast (public API)
+      parameters:
+        - $ref: "#/components/parameters/PodcastId"
+      responses:
+        "200":
+          description: The podcast.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PodcastResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/podcasts/{podcastId}/episodes:
+    get:
+      tags: [Public]
+      operationId: publicListPodcastEpisodes
+      summary: List a podcast's episodes (public API)
+      parameters:
+        - $ref: "#/components/parameters/PodcastId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Index"
+      responses:
+        "200":
+          description: The podcast's episodes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PodcastEpisodeListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
+  /public/editorial/{editorialId}:
+    get:
+      tags: [Public]
+      operationId: publicGetEditorial
+      summary: Get an editorial (public API)
+      parameters:
+        - $ref: "#/components/parameters/EditorialId"
+      responses:
+        "200":
+          description: The editorial.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicGenreResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearerAuth:
@@ -988,6 +1486,22 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9_-]{1,64}$"
+    EditorialId:
+      name: editorialId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    Index:
+      name: index
+      in: query
+      required: false
+      description: Numeric offset of the first item, used by the public API.
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
   responses:
     BadRequest:
       description: The request was malformed.
@@ -1169,6 +1683,15 @@ components:
           type: [integer, "null"]
         diskNumber:
           type: [integer, "null"]
+        bpm:
+          type: [number, "null"]
+          description: |
+            Beats per minute. `0` means Deezer has no BPM for the track.
+            The legacy gw-light upstream exposes no BPM at all, so `/v1`
+            always reports `null`.
+        gain:
+          type: [number, "null"]
+          description: Replay gain in dB, when the upstream exposes it.
         artists:
           type: array
           items:
@@ -1187,10 +1710,6 @@ components:
               type: [string, "null"]
               format: date
             popularity:
-              type: [number, "null"]
-            bpm:
-              type: [number, "null"]
-            gain:
               type: [number, "null"]
             streamUrl:
               type: [string, "null"]
@@ -1742,6 +2261,149 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AudiobookChapter"
+        page:
+          $ref: "#/components/schemas/Page"
+    LyricsSynchronizedLine:
+      type: object
+      required: [lrcTimestamp, line, lineTranslated, milliseconds, duration]
+      properties:
+        lrcTimestamp:
+          type: [string, "null"]
+          description: The LRC timestamp of the line, e.g. `[00:12.34]`.
+        line:
+          type: string
+        lineTranslated:
+          type: [string, "null"]
+        milliseconds:
+          type: [integer, "null"]
+          description: Offset of the line in milliseconds.
+        duration:
+          type: [integer, "null"]
+          description: Duration of the line in milliseconds.
+    LyricsWord:
+      type: object
+      required: [start, end, text]
+      properties:
+        start:
+          type: [integer, "null"]
+          description: Offset of the word in milliseconds.
+        end:
+          type: [integer, "null"]
+          description: End of the word in milliseconds.
+        text:
+          type: string
+    LyricsWordLine:
+      type: object
+      required: [start, end, words]
+      properties:
+        start:
+          type: [integer, "null"]
+          description: Offset of the line in milliseconds.
+        end:
+          type: [integer, "null"]
+          description: End of the line in milliseconds.
+        words:
+          type: array
+          items:
+            $ref: "#/components/schemas/LyricsWord"
+    Lyrics:
+      type: object
+      required:
+        [id, text, copyright, writers, licence, synchronizedLines, synchronizedWordByWordLines]
+      properties:
+        id:
+          type: string
+        text:
+          type: [string, "null"]
+          description: |
+            Plain lyrics text. `null` when the upstream exposes only the
+            synchronized timelines.
+        copyright:
+          type: [string, "null"]
+        writers:
+          type: [string, "null"]
+        licence:
+          type: [string, "null"]
+        synchronizedLines:
+          type: array
+          items:
+            $ref: "#/components/schemas/LyricsSynchronizedLine"
+        synchronizedWordByWordLines:
+          type: array
+          items:
+            $ref: "#/components/schemas/LyricsWordLine"
+    TrackLyrics:
+      type: object
+      required: [trackId, title, hasSynchronizedLyrics, lyrics]
+      properties:
+        trackId:
+          type: string
+        title:
+          type: [string, "null"]
+          description: Track title, when the upstream exposes it.
+        hasSynchronizedLyrics:
+          type: boolean
+        lyrics:
+          oneOf:
+            - $ref: "#/components/schemas/Lyrics"
+            - type: "null"
+    LyricsResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/TrackLyrics"
+    PublicGenre:
+      type: object
+      required: [id, name, picture]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        picture:
+          type: [string, "null"]
+          format: uri
+    PublicGenreResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicGenre"
+    PublicChartTrack:
+      type: object
+      required: [position, item]
+      properties:
+        position:
+          type: integer
+        item:
+          $ref: "#/components/schemas/Track"
+    PublicChartTrackListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicChartTrack"
+        page:
+          $ref: "#/components/schemas/Page"
+    PublicSearchResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          $ref: "#/components/schemas/SearchResult"
+        page:
+          $ref: "#/components/schemas/Page"
+    PlaylistListResponse:
+      type: object
+      required: [data, page]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Playlist"
         page:
           $ref: "#/components/schemas/Page"
     GwGenre:

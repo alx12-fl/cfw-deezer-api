@@ -42,6 +42,8 @@ describe("mapGwTrack", () => {
       isrc: "USABC0100012",
       trackNumber: 2,
       diskNumber: 1,
+      bpm: null,
+      gain: null,
       artists: [{ id: "27", name: "Daft Punk" }],
       album: {
         id: "302127",

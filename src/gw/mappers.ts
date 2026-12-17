@@ -35,6 +35,8 @@ export interface GwTrackNode {
   PHYSICAL_RELEASE_DATE?: string | null;
   POPULARITY?: number | null;
   RANK?: number | null;
+  /** Replay gain in dB. gw-light exposes no BPM field at all. */
+  GAIN?: string | number | null;
   TRACK_TOKEN?: string | null;
   /** gw-light exposes a preview stream URL directly at PREVIEW_URL. */
   PREVIEW_URL?: string | null;
@@ -194,6 +196,8 @@ export function mapGwTrack(node: GwTrackNode): Track | null {
   }
 
   const albumId = asId(node.ALB_ID);
+  const gain = Number(node.GAIN);
+  const gainValue = Number.isFinite(gain) ? gain : null;
 
   return {
     id,
@@ -203,6 +207,8 @@ export function mapGwTrack(node: GwTrackNode): Track | null {
     isrc: node.ISRC ?? null,
     trackNumber: node.TRACK_NUMBER ?? null,
     diskNumber: node.DISK_NUMBER ?? null,
+    bpm: null,
+    gain: gainValue,
     artists: mapArtists(node),
     album:
       albumId === null

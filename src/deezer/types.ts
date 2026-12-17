@@ -20,6 +20,10 @@ export interface Track {
   diskNumber: number | null;
   artists: NamedRef[];
   album: AlbumRef | null;
+  /** Beats per minute. 0 means Deezer has no BPM for the track. */
+  bpm?: number | null;
+  /** Replay gain in dB, when the upstream exposes it. */
+  gain?: number | null;
 }
 
 export interface Credit extends NamedRef {
@@ -42,11 +46,52 @@ export interface Charts {
 export interface TrackDetail extends Track {
   releaseDate: string | null;
   popularity: number | null;
-  bpm?: number | null;
-  gain?: number | null;
   streamUrl: string | null;
   mediaToken: string | null;
   contributors?: Credit[];
+}
+
+/** One line of a synchronized (LRC-style) lyrics timeline. */
+export interface LyricsSynchronizedLine {
+  lrcTimestamp: string | null;
+  line: string;
+  lineTranslated: string | null;
+  milliseconds: number | null;
+  duration: number | null;
+}
+
+/** One word inside a word-by-word synchronized line. */
+export interface LyricsWord {
+  start: number | null;
+  end: number | null;
+  text: string;
+}
+
+/** A word-by-word synchronized lyrics line. */
+export interface LyricsWordLine {
+  start: number | null;
+  end: number | null;
+  words: LyricsWord[];
+}
+
+/** Lyrics payload for one track. */
+export interface Lyrics {
+  id: string;
+  /** Plain lyrics text; null when the account may not read the lyrics body. */
+  text: string | null;
+  copyright: string | null;
+  writers: string | null;
+  licence: string | null;
+  synchronizedLines: LyricsSynchronizedLine[];
+  synchronizedWordByWordLines: LyricsWordLine[];
+}
+
+/** Response body of the lyrics endpoints. */
+export interface TrackLyrics {
+  trackId: string;
+  title: string | null;
+  hasSynchronizedLyrics: boolean;
+  lyrics: Lyrics | null;
 }
 
 export interface Album {

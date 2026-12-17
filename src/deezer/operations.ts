@@ -4,6 +4,8 @@ const TRACK_CARD = `fragment TrackCard on Track {
   duration
   isExplicit
   ISRC
+  bpm
+  gain
   diskInfo {
     diskNumber
     trackNumber
@@ -182,6 +184,78 @@ export const TRACK_QUERY = `query Track($id: String!) {
   }
 }
 ${TRACK_CARD}`;
+
+const LYRICS_FIELDS = `fragment LyricsFields on Lyrics {
+  id
+  text
+  copyright
+  writers
+  licence
+  synchronizedLines {
+    lrcTimestamp
+    line
+    lineTranslated
+    milliseconds
+    duration
+  }
+  synchronizedWordByWordLines {
+    start
+    end
+    words {
+      start
+      end
+      word
+    }
+  }
+}`;
+
+/**
+ * Lyrics for one track. Deezer gates the lyrics body behind the account's
+ * offer ("Lyrics content is not available with your offer"), so this query
+ * can come back with partial errors and a null `lyrics` object.
+ */
+export const LYRICS_QUERY = `query Lyrics($id: String!) {
+  track(trackId: $id) {
+    id
+    title
+    hasSynchronizedLyrics
+    lyrics {
+      ...LyricsFields
+    }
+  }
+}
+${LYRICS_FIELDS}`;
+
+/**
+ * Fallback selection used when the full lyrics query is refused by the
+ * offer check: the synchronized timelines can still resolve on their own.
+ */
+export const LYRICS_SYNCED_QUERY = `query LyricsSynced($id: String!) {
+  track(trackId: $id) {
+    id
+    title
+    hasSynchronizedLyrics
+    lyrics {
+      id
+      synchronizedLines {
+        lrcTimestamp
+        line
+        lineTranslated
+        milliseconds
+        duration
+      }
+      synchronizedWordByWordLines {
+        start
+        end
+        words {
+          start
+          end
+          word
+        }
+      }
+    }
+  }
+}`;
 
 export const ALBUM_QUERY = `query Album($id: String!) {
   album(albumId: $id) {
@@ -587,6 +661,8 @@ ${fragments}`;
 
 export const ALL_OPERATION_DOCUMENTS: readonly string[] = [
   TRACK_QUERY,
+  LYRICS_QUERY,
+  LYRICS_SYNCED_QUERY,
   ALBUM_QUERY,
   ALBUM_TRACKS_QUERY,
   ARTIST_QUERY,

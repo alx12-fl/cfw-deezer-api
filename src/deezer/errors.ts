@@ -1,6 +1,8 @@
 export interface GraphQLFailure {
   message: string;
   code?: string;
+  /** Pipe reports semantic errors (rate limit, lyrics offer) via `type`. */
+  type?: string;
   path?: Array<string | number>;
 }
 

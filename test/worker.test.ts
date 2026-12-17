@@ -504,6 +504,103 @@ describe("upstream failures", () => {
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBe("12");
   });
+
+  it("maps a GraphQL-level rate limit to 429", async () => {
+    stubUpstream(() =>
+      jsonResponse({
+        data: null,
+        errors: [
+          {
+            message: "Rate limit exceeded",
+            type: "RateLimitExceeded",
+            extensions: { type: "RateLimitExceeded" },
+          },
+        ],
+      }),
+    );
+
+    const response = await call("/v2/tracks/1");
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Content-Type")).toContain("application/problem+json");
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("upstream_rate_limited");
+  });
+});
+
+describe("BPM exposure", () => {
+  it("reports the BPM and gain of a v2 track detail", async () => {
+    stubUpstream(() =>
+      jsonResponse({
+        data: {
+          track: {
+            id: "123",
+            title: "Song",
+            duration: 200,
+            isExplicit: false,
+            ISRC: null,
+            bpm: 186.23,
+            gain: -8.2,
+            media: { token: { payload: "pipe-token-123" } },
+            diskInfo: { diskNumber: 1, trackNumber: 1 },
+            album: null,
+            contributors: { edges: [] },
+            releaseDate: null,
+            popularity: null,
+          },
+        },
+      }),
+    );
+
+    const response = await call("/v2/tracks/123");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as { data: { bpm: number | null; gain: number | null } };
+    expect(body.data.bpm).toBe(186.23);
+    expect(body.data.gain).toBe(-8.2);
+  });
+
+  it("reports the BPM of a v2 search result", async () => {
+    const fetchMock = stubUpstream(() =>
+      jsonResponse({
+        data: {
+          search: {
+            results: {
+              tracks: {
+                edges: [
+                  {
+                    node: {
+                      id: "123",
+                      title: "Song",
+                      duration: 200,
+                      isExplicit: false,
+                      ISRC: null,
+                      bpm: 170.8,
+                      gain: -7.1,
+                      diskInfo: { diskNumber: 1, trackNumber: 1 },
+                      album: null,
+                      contributors: { edges: [] },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const response = await call("/v2/search?q=song&type=track");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as { data: { tracks: { bpm: number | null }[] } };
+    expect(body.data.tracks[0]?.bpm).toBe(170.8);
+
+    // The search fragment has to ask for the BPM, otherwise it never arrives.
+    const pipeBody = JSON.parse(
+      String((fetchMock.mock.calls[1]?.[1] as RequestInit).body),
+    ) as { query: string };
+    expect(pipeBody.query).toMatch(/\n\s*bpm\n/);
+  });
 });
 
 describe("meta endpoints", () => {

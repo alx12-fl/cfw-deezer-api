@@ -58,6 +58,8 @@ describe("mapTrack", () => {
       isrc: "FR123",
       trackNumber: 4,
       diskNumber: 1,
+      bpm: null,
+      gain: null,
       artists: [
         { id: "7", name: "Daft Punk" },
         { id: "8", name: "Guest" },
@@ -83,6 +85,8 @@ describe("mapTrack", () => {
       isrc: null,
       trackNumber: null,
       diskNumber: null,
+      bpm: null,
+      gain: null,
       artists: [],
       album: null,
     });
