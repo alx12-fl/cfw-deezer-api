@@ -173,6 +173,9 @@ Measured against the live Pipe endpoint, not guessed:
     perform it), so the JWT is shared through the Cache API — one exchange per
     colo instead of one per isolate — and the exchange is retried once after
     600 ms;
+  - when the exchange is refused twice, the isolate stops calling it for
+    15 s and answers `429` right away instead of hammering the throttled
+    endpoint;
   - a throttled Pipe request is retried once after 600 ms;
   - `/v2` responses are cached at the edge for 300 s (`V2_CACHE_TTL`), so
     repeated lookups never reach the upstream; every `/v2` response carries an

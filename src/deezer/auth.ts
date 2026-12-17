@@ -18,6 +18,12 @@ const AUTH_TIMEOUT_MS = 10_000;
  */
 const SHARED_TOKEN_KEY = "https://internal.deezer-proxy/pipe-jwt";
 const AUTH_RETRY_DELAY_MS = 600;
+/**
+ * How long an isolate stops calling the ARL -> JWT exchange after it was
+ * refused twice. It keeps the throttled endpoint from being hammered and
+ * turns the repeated 429 into an immediate answer.
+ */
+const AUTH_BACKOFF_MS = 15_000;
 
 interface CachedToken {
   jwt: string;
@@ -27,12 +33,16 @@ interface CachedToken {
 let cachedToken: CachedToken | undefined;
 let pendingToken: Promise<CachedToken> | undefined;
 let pendingRefresh: Promise<void> | undefined;
+let authBlockedUntil = 0;
+let authRetryAfter: string | null = null;
 
 /** Clears the per-isolate token cache. Exposed for tests. */
 export function resetTokenCacheForTests(): void {
   cachedToken = undefined;
   pendingToken = undefined;
   pendingRefresh = undefined;
+  authBlockedUntil = 0;
+  authRetryAfter = null;
 }
 
 function sharedCache(): Cache | undefined {
@@ -102,6 +112,14 @@ export function decodeJwtPayload(jwt: string): Record<string, unknown> {
 }
 
 async function fetchToken(env: Env): Promise<CachedToken> {
+  if (Date.now() < authBlockedUntil) {
+    // The exchange was refused twice a moment ago: answering immediately
+    // keeps the throttled endpoint from being hammered.
+    throw new DeezerHttpError(429, "auth.deezer.com rate-limited the request.", {
+      retryAfter: authRetryAfter,
+    });
+  }
+
   const arl = env.DEEZER_ARL?.trim();
   if (arl === undefined || arl === "") {
     throw new DeezerAuthError("DEEZER_ARL is not configured on this Worker.");
@@ -244,6 +262,10 @@ async function refreshTokenAhead(env: Env): Promise<void> {
  * Fetches the JWT, retrying once after a short pause when Deezer's edge
  * rate-limits the exchange. The retry is bounded: a second rejection is
  * surfaced to the caller as a 429.
+ *
+ * When the exchange is refused twice, the isolate stops calling it for a
+ * short while. auth.deezer.com limits per IP and Cloudflare's egress IPs
+ * are shared, so hammering it after a rejection is what keeps it refusing.
  */
 async function fetchTokenWithRetry(env: Env): Promise<CachedToken> {
   try {
@@ -252,8 +274,21 @@ async function fetchTokenWithRetry(env: Env): Promise<CachedToken> {
     if (!(error instanceof DeezerHttpError) || error.status !== 429) {
       throw error;
     }
+    if (Date.now() < authBlockedUntil) {
+      // The local cool-down is still running: the upstream was not called,
+      // so there is nothing to retry.
+      throw error;
+    }
     console.warn("[auth] rate limited by the upstream, retrying once");
     await new Promise((resolve) => setTimeout(resolve, AUTH_RETRY_DELAY_MS));
-    return fetchToken(env);
+    try {
+      return await fetchToken(env);
+    } catch (retryError) {
+      if (retryError instanceof DeezerHttpError && retryError.status === 429) {
+        authBlockedUntil = Date.now() + AUTH_BACKOFF_MS;
+        authRetryAfter = retryError.retryAfter;
+      }
+      throw retryError;
+    }
   }
 }

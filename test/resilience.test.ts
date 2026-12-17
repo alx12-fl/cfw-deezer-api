@@ -384,6 +384,39 @@ describe("shared gw-light session", () => {
   });
 });
 
+describe("auth endpoint backoff", () => {
+  it("stops calling the throttled exchange and answers with 429 right away", async () => {
+    let authCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://auth.deezer.com/")) {
+        authCalls += 1;
+        return new Response("slow down", { status: 429, headers: { "Retry-After": "12" } });
+      }
+      if (url === "https://pipe.deezer.com/api") {
+        return jsonResponse({ data: { track: null } });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = await call("/v2/tracks/123");
+    expect(first.status).toBe(429);
+    expect(first.headers.get("Retry-After")).toBe("12");
+    // One call, one retry.
+    expect(authCalls).toBe(2);
+
+    // The next request is answered without calling the throttled endpoint.
+    const started = Date.now();
+    const second = await call("/v2/tracks/123");
+    expect(second.status).toBe(429);
+    expect(second.headers.get("Retry-After")).toBe("12");
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(authCalls).toBe(2);
+  });
+});
+
 describe("cold path latency", () => {
   it("overlaps the gw-light session with the Pipe query", async () => {
     // Both upstream calls have to be in flight at the same time: each one
