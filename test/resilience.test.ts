@@ -415,6 +415,37 @@ describe("auth endpoint backoff", () => {
     expect(Date.now() - started).toBeLessThan(200);
     expect(authCalls).toBe(2);
   });
+
+  it("shares the cool-down with the other isolates of the colo", async () => {
+    stubCache();
+    let authCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://auth.deezer.com/")) {
+        authCalls += 1;
+        return new Response("slow down", { status: 429, headers: { "Retry-After": "12" } });
+      }
+      if (url === "https://pipe.deezer.com/api") {
+        return jsonResponse({ data: { track: null } });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = await call("/v2/tracks/123");
+    expect(first.status).toBe(429);
+    expect(authCalls).toBe(2);
+
+    // A cold isolate starts without the in-memory cool-down, but the colo
+    // wide one is shared through the Cache API.
+    resetTokenCacheForTests();
+
+    const second = await call("/v2/tracks/123");
+    expect(second.status).toBe(429);
+    expect(second.headers.get("Retry-After")).toBe("12");
+    expect(authCalls).toBe(2);
+  });
 });
 
 describe("cold path latency", () => {

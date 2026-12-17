@@ -17,6 +17,12 @@ const AUTH_TIMEOUT_MS = 10_000;
  * isolate) and the call is retried once before it is given up on.
  */
 const SHARED_TOKEN_KEY = "https://internal.deezer-proxy/pipe-jwt";
+/**
+ * The cool-down after a refused ARL -> JWT exchange is shared through the
+ * Cache API as well: the limit is per IP, and every isolate of the colo
+ * shares that IP.
+ */
+const SHARED_AUTH_BLOCK_KEY = "https://internal.deezer-proxy/auth-block";
 const AUTH_RETRY_DELAY_MS = 600;
 /**
  * How long an isolate stops calling the ARL -> JWT exchange after it was
@@ -82,6 +88,46 @@ async function writeSharedToken(token: CachedToken): Promise<void> {
   }
 }
 
+interface SharedAuthBlock {
+  until: number;
+  retryAfter: string | null;
+}
+
+/** Reads the colo-wide cool-down that follows a refused exchange. */
+async function readSharedAuthBlock(): Promise<SharedAuthBlock | undefined> {
+  const cache = sharedCache();
+  if (cache === undefined) return undefined;
+  try {
+    const hit = await cache.match(new Request(SHARED_AUTH_BLOCK_KEY));
+    if (hit === undefined) return undefined;
+    const payload = (await hit.json()) as SharedAuthBlock;
+    if (typeof payload?.until !== "number" || payload.until <= Date.now()) return undefined;
+    return { until: payload.until, retryAfter: payload.retryAfter ?? null };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Shares the cool-down with the other isolates of the colo. */
+async function writeSharedAuthBlock(until: number, retryAfter: string | null): Promise<void> {
+  const cache = sharedCache();
+  if (cache === undefined) return;
+  const maxAge = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+  try {
+    await cache.put(
+      new Request(SHARED_AUTH_BLOCK_KEY),
+      new Response(JSON.stringify({ until, retryAfter } satisfies SharedAuthBlock), {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${maxAge}`,
+        },
+      }),
+    );
+  } catch {
+    // A cache failure must never fail the request.
+  }
+}
+
 export function decodeJwtPayload(jwt: string): Record<string, unknown> {
   const segment = jwt.split(".")[1];
   if (segment === undefined || segment === "") {
@@ -115,6 +161,15 @@ async function fetchToken(env: Env): Promise<CachedToken> {
   if (Date.now() < authBlockedUntil) {
     // The exchange was refused twice a moment ago: answering immediately
     // keeps the throttled endpoint from being hammered.
+    throw new DeezerHttpError(429, "auth.deezer.com rate-limited the request.", {
+      retryAfter: authRetryAfter,
+    });
+  }
+
+  const sharedBlock = await readSharedAuthBlock();
+  if (sharedBlock !== undefined) {
+    authBlockedUntil = sharedBlock.until;
+    authRetryAfter = sharedBlock.retryAfter;
     throw new DeezerHttpError(429, "auth.deezer.com rate-limited the request.", {
       retryAfter: authRetryAfter,
     });
@@ -287,6 +342,7 @@ async function fetchTokenWithRetry(env: Env): Promise<CachedToken> {
       if (retryError instanceof DeezerHttpError && retryError.status === 429) {
         authBlockedUntil = Date.now() + AUTH_BACKOFF_MS;
         authRetryAfter = retryError.retryAfter;
+        await writeSharedAuthBlock(authBlockedUntil, authRetryAfter);
       }
       throw retryError;
     }
