@@ -33,6 +33,13 @@ interface GwSongList {
   count?: number | null;
 }
 
+/** A gw-light list view (`artist.getTopTrack`, `artist.getRelated`, ...). */
+interface GwListSection<T> {
+  data?: T[] | null;
+  total?: number | null;
+  count?: number | null;
+}
+
 interface GwPageSearch {
   ARTIST?: { data?: GwArtistNode[] | null } | null;
   ALBUM?: { data?: GwAlbumNode[] | null } | null;
@@ -48,11 +55,8 @@ interface GwPageAlbum {
 }
 
 interface GwPageArtist {
-  DATA?: GwArtistNode | null;
   BIO?: { BIO?: string | null } | null;
-  TOP?: { data?: GwTrackNode[] | null } | null;
   ALBUMS?: { data?: GwAlbumNode[] | null } | null;
-  RELATED_ARTISTS?: { data?: GwArtistNode[] | null } | null;
 }
 
 interface GwPagePlaylist {
@@ -224,18 +228,42 @@ export async function gwAlbumTracksHandler({
   return json(pageFromTotal(mapGwTracks(list.data), total, offset));
 }
 
+/**
+ * The artist page (`deezer.pageArtist`) is a ~1 MB JSON document: 100 top
+ * tracks, 15 albums with their full track lists, a highlight block. The
+ * proxy needs a few kilobytes of it, so it asks gw-light for the small
+ * views it needs instead of parsing the whole page:
+ *
+ * - `artist.getData` carries the artist fields (~0.5 KB),
+ * - `deezer.pageArtist` with `tab: 7` and `header: false` carries only the
+ *   biography (~5 KB),
+ * - `deezer.pageArtist` with `tab: 0` and `header: false` carries only the
+ *   albums (~670 KB, the track lists of every album included),
+ * - `artist.getTopTrack` and `artist.getRelated` carry the top tracks and
+ *   the related artists as paginated lists.
+ *
+ * The views are fetched in parallel, so the response still takes a single
+ * upstream round trip while the CPU cost of parsing drops by an order of
+ * magnitude (the Workers Free plan allows 10 ms of CPU per request).
+ */
 export async function gwArtistHandler({ env, params }: RequestContext): Promise<Response> {
   const artistId = pathId(params, "artistId");
-  const page = await gwCall<GwPageArtist>(env, "deezer.pageArtist", {
-    ART_ID: artistId,
-    NB: 1,
-    INDEX: 0,
-    LANG: "en",
-  });
-  const artist =
-    page.DATA === null || page.DATA === undefined
-      ? null
-      : mapGwArtistDetail(page.DATA, page.BIO?.BIO);
+
+  const [fields, biography] = await Promise.all([
+    gwCall<GwArtistNode>(env, "artist.getData", { ART_ID: artistId }),
+    gwCall<GwPageArtist>(env, "deezer.pageArtist", {
+      art_id: artistId,
+      lang: "en",
+      tab: 7,
+      header: false,
+    }).then(
+      (page) => page.BIO?.BIO ?? null,
+      // The biography is optional: a failure there must not fail the artist.
+      () => null,
+    ),
+  ]);
+
+  const artist = mapGwArtistDetail(fields, biography);
 
   if (artist === null) {
     throw notFound("Artist", artistId);
@@ -250,18 +278,25 @@ export async function gwArtistTopTracksHandler({
   url,
 }: RequestContext): Promise<Response> {
   const artistId = pathId(params, "artistId");
-  const page = await gwCall<GwPageArtist>(env, "deezer.pageArtist", {
-    ART_ID: artistId,
-    NB: 25,
-    INDEX: 0,
-    LANG: "en",
-  });
+  const { limit, offset } = pageParams(url);
 
-  if (page.DATA === null || page.DATA === undefined) {
+  const [fields, list] = await Promise.all([
+    gwCall<GwArtistNode>(env, "artist.getData", { ART_ID: artistId }),
+    gwCall<GwListSection<GwTrackNode>>(env, "artist.getTopTrack", {
+      art_id: artistId,
+      start: offset,
+      nb: limit,
+    }),
+  ]);
+
+  if (fields.ART_ID === null || fields.ART_ID === undefined) {
     throw notFound("Artist", artistId);
   }
 
-  return json(pageFromArray(mapGwTracks(page.TOP?.data), url));
+  const tracks = mapGwTracks(list.data);
+  const total = list.total ?? list.count ?? offset + tracks.length;
+
+  return json(pageFromTotal(tracks, total, offset));
 }
 
 export async function gwArtistAlbumsHandler({
@@ -270,14 +305,18 @@ export async function gwArtistAlbumsHandler({
   url,
 }: RequestContext): Promise<Response> {
   const artistId = pathId(params, "artistId");
-  const page = await gwCall<GwPageArtist>(env, "deezer.pageArtist", {
-    ART_ID: artistId,
-    NB: 25,
-    INDEX: 0,
-    LANG: "en",
-  });
 
-  if (page.DATA === null || page.DATA === undefined) {
+  const [fields, page] = await Promise.all([
+    gwCall<GwArtistNode>(env, "artist.getData", { ART_ID: artistId }),
+    gwCall<GwPageArtist>(env, "deezer.pageArtist", {
+      art_id: artistId,
+      lang: "en",
+      tab: 0,
+      header: false,
+    }),
+  ]);
+
+  if (fields.ART_ID === null || fields.ART_ID === undefined) {
     throw notFound("Artist", artistId);
   }
 
@@ -295,23 +334,28 @@ export async function gwRelatedArtistsHandler({
   url,
 }: RequestContext): Promise<Response> {
   const artistId = pathId(params, "artistId");
-  const page = await gwCall<GwPageArtist>(env, "deezer.pageArtist", {
-    ART_ID: artistId,
-    NB: 25,
-    INDEX: 0,
-    LANG: "en",
-  });
+  const { limit, offset } = pageParams(url);
 
-  if (page.DATA === null || page.DATA === undefined) {
+  const [fields, list] = await Promise.all([
+    gwCall<GwArtistNode>(env, "artist.getData", { ART_ID: artistId }),
+    gwCall<GwListSection<GwArtistNode>>(env, "artist.getRelated", {
+      id: artistId,
+      start: offset,
+      nb: limit,
+    }),
+  ]);
+
+  if (fields.ART_ID === null || fields.ART_ID === undefined) {
     throw notFound("Artist", artistId);
   }
 
-  const artists = (page.RELATED_ARTISTS?.data ?? []).flatMap((node) => {
+  const artists = (list.data ?? []).flatMap((node) => {
     const artist = mapGwArtist(node);
     return artist === null ? [] : [artist];
   });
+  const total = list.total ?? list.count ?? offset + artists.length;
 
-  return json(pageFromArray(artists, url));
+  return json(pageFromTotal(artists, total, offset));
 }
 
 export async function gwGenreHandler({ env, params }: RequestContext): Promise<Response> {

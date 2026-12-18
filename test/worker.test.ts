@@ -777,3 +777,211 @@ describe("GET /v1 (gw-light)", () => {
     expect(response.status).toBe(400);
   });
 });
+
+describe("GET /v1 artist views", () => {
+  /**
+   * The artist endpoints ask gw-light for the small views of the artist
+   * page instead of the ~1 MB page itself: the artist fields, the
+   * biography, the albums, the top tracks and the related artists.
+   */
+  function stubArtistUpstream(
+    results: Record<string, unknown>,
+    errors: Record<string, unknown> = {},
+  ): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      if (url.hostname === "www.deezer.com") {
+        const method = url.searchParams.get("method") ?? "";
+        if (method === "deezer.getUserData") {
+          return jsonResponse({
+            error: [],
+            results: {
+              checkForm: "csrf-token",
+              USER: { USER_ID: 1, OPTIONS: { license_token: "license-token" } },
+            },
+          });
+        }
+        if (errors[method] !== undefined) {
+          return jsonResponse({ error: errors[method], results: null });
+        }
+        return jsonResponse({ error: [], results: results[method] ?? null });
+      }
+      if (url.hostname === "media.deezer.com") {
+        return jsonResponse({
+          data: [{ media: [{ sources: [{ url: "https://cdn.example.com/stream/123" }] }] }],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  function gwCalls(
+    fetchMock: ReturnType<typeof vi.fn>,
+    method: string,
+  ): Array<{ url: URL; body: Record<string, unknown> }> {
+    return fetchMock.mock.calls
+      .map((call) => {
+        const url = new URL(
+          typeof call[0] === "string"
+            ? call[0]
+            : call[0] instanceof URL
+              ? call[0].toString()
+              : (call[0] as Request).url,
+        );
+        const init = call[1] as RequestInit | undefined;
+        return {
+          url,
+          body: typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+        };
+      })
+      .filter((call) => call.url.searchParams.get("method") === method);
+  }
+
+  it("serves an artist from the field and biography views", async () => {
+    const fetchMock = stubArtistUpstream({
+      "artist.getData": {
+        ART_ID: "27",
+        ART_NAME: "Daft Punk",
+        ART_PICTURE: "picture-hash",
+        NB_FAN: 5259719,
+      },
+      "deezer.pageArtist": { BIO: { BIO: "<p>Schoolmates Thomas and Guy-Manuel...</p>" } },
+    });
+
+    const response = await call("/v1/artists/27");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: { id: string; name: string; fansCount: number; bio: string | null };
+    };
+    expect(body.data).toMatchObject({
+      id: "27",
+      name: "Daft Punk",
+      fansCount: 5259719,
+      bio: "<p>Schoolmates Thomas and Guy-Manuel...</p>",
+    });
+
+    // The biography is a tab of the artist page without its header: the
+    // megabyte-sized sections (top tracks, albums) are not fetched at all.
+    const pageCalls = gwCalls(fetchMock, "deezer.pageArtist");
+    expect(pageCalls).toHaveLength(1);
+    expect(pageCalls[0]?.body).toMatchObject({ art_id: "27", tab: 7, header: false });
+    expect(gwCalls(fetchMock, "artist.getData")).toHaveLength(1);
+  });
+
+  it("keeps serving the artist when the biography view fails", async () => {
+    stubArtistUpstream(
+      {
+        "artist.getData": { ART_ID: "27", ART_NAME: "Daft Punk", ART_PICTURE: "hash" },
+      },
+      { "deezer.pageArtist": { DATA_ERROR: "artist::getBiography" } },
+    );
+
+    const response = await call("/v1/artists/27");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: { id: string; bio: string | null } };
+    expect(body.data.id).toBe("27");
+    expect(body.data.bio).toBeNull();
+  });
+
+  it("pages the top tracks through artist.getTopTrack", async () => {
+    const fetchMock = stubArtistUpstream({
+      "artist.getData": { ART_ID: "27", ART_NAME: "Daft Punk", ART_PICTURE: "hash" },
+      "artist.getTopTrack": {
+        data: [
+          { SNG_ID: "1", SNG_TITLE: "One", DURATION: 100 },
+          { SNG_ID: "2", SNG_TITLE: "Two", DURATION: 120 },
+        ],
+        total: 100,
+      },
+    });
+
+    const response = await call("/v1/artists/27/top-tracks?limit=2");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: Array<{ id: string }>;
+      page: { hasNextPage: boolean; nextCursor: string | null };
+    };
+    expect(body.data.map((track) => track.id)).toEqual(["1", "2"]);
+    expect(body.page).toEqual({ hasNextPage: true, nextCursor: "2" });
+
+    const topTrackCalls = gwCalls(fetchMock, "artist.getTopTrack");
+    expect(topTrackCalls).toHaveLength(1);
+    expect(topTrackCalls[0]?.body).toMatchObject({ art_id: "27", start: 0, nb: 2 });
+  });
+
+  it("serves the artist albums from the header-less artist page", async () => {
+    const fetchMock = stubArtistUpstream({
+      "artist.getData": { ART_ID: "27", ART_NAME: "Daft Punk", ART_PICTURE: "hash" },
+      "deezer.pageArtist": {
+        ALBUMS: {
+          data: [
+            {
+              ALB_ID: "302127",
+              ALB_TITLE: "Discovery",
+              ALB_PICTURE: "album-hash",
+              ARTISTS: [{ ART_ID: "27", ART_NAME: "Daft Punk" }],
+              DIGITAL_RELEASE_DATE: "2001-03-07",
+            },
+          ],
+        },
+      },
+    });
+
+    const response = await call("/v1/artists/27/albums");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: Array<{ id: string; title: string; releaseDate: string | null }>;
+    };
+    expect(body.data[0]).toMatchObject({ id: "302127", title: "Discovery", releaseDate: "2001-03-07" });
+
+    const pageCalls = gwCalls(fetchMock, "deezer.pageArtist");
+    expect(pageCalls).toHaveLength(1);
+    expect(pageCalls[0]?.body).toMatchObject({ art_id: "27", tab: 0, header: false });
+  });
+
+  it("pages the related artists through artist.getRelated", async () => {
+    const fetchMock = stubArtistUpstream({
+      "artist.getData": { ART_ID: "27", ART_NAME: "Daft Punk", ART_PICTURE: "hash" },
+      "artist.getRelated": {
+        data: [{ ART_ID: "6404", ART_NAME: "Justice", ART_PICTURE: "hash" }],
+        total: 20,
+      },
+    });
+
+    const response = await call("/v1/artists/27/related?limit=1");
+    expect(response.status).toBe(200);
+
+    const body = (await response.json()) as {
+      data: Array<{ id: string; name: string }>;
+      page: { hasNextPage: boolean; nextCursor: string | null };
+    };
+    expect(body.data).toEqual([
+      { id: "6404", name: "Justice", picture: expect.any(String), pictureLarge: expect.any(String), fansCount: 0 },
+    ]);
+    expect(body.page).toEqual({ hasNextPage: true, nextCursor: "1" });
+
+    const relatedCalls = gwCalls(fetchMock, "artist.getRelated");
+    expect(relatedCalls).toHaveLength(1);
+    expect(relatedCalls[0]?.body).toMatchObject({ id: "27", start: 0, nb: 1 });
+  });
+
+  it("maps a missing artist to 404", async () => {
+    stubArtistUpstream({}, { "artist.getData": { DATA_ERROR: "No artist data" } });
+
+    const response = await call("/v1/artists/999999999");
+    expect(response.status).toBe(404);
+    const body = (await response.json()) as { code: string };
+    expect(body.code).toBe("not_found");
+  });
+});

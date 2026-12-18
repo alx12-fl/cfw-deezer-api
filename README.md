@@ -122,6 +122,16 @@ available under `/v2/tracks/{trackId}` and `/public/tracks/{trackId}`. The
 gw-light method/field mapping is best-effort against an undocumented internal
 API.
 
+The artist endpoints use gw-light's small views instead of its full artist
+page (see [the uncached path](#the-uncached-path-no-edge-cache-involved)):
+`artist.getData` for the artist fields, the artist page's biography and albums
+tabs for the biography and the albums, `artist.getTopTrack` for the top tracks
+and `artist.getRelated` for the related artists. The biography is the full text
+the biography tab carries (the artist page header used to carry a truncated
+copy), and `/v1/artists/{artistId}/related` now answers with the complete
+related-artist list instead of the six entries the page header happened to
+carry.
+
 ### Lyrics
 
 Lyrics are an **offer-gated** Deezer feature: the account needs an offer that
@@ -204,6 +214,18 @@ Caching only helps repeated lookups, so the cold path is optimized on its own:
 - **Independent upstream calls run in parallel.** `/v2/tracks/{id}` needs the
   Pipe query *and* the gw-light license token (for the stream URL); both round
   trips are started at once instead of one after the other.
+- **The artist endpoints ask gw-light for the small views of the artist
+  page.** `deezer.pageArtist` answers with ~1 MB of JSON (100 top tracks, 15
+  albums with their full track lists, a highlight block); parsing that on a
+  cold isolate is what pushed some requests over the Workers Free 10 ms CPU
+  limit. The proxy now asks for the parts it needs — the artist fields
+  (`artist.getData`, ~0.5 KB), the biography (the artist page's biography tab
+  without its header, ~5 KB), the albums (its albums tab without the header,
+  ~670 KB), the top tracks (`artist.getTopTrack`, ~75 KB for 25) and the
+  related artists (`artist.getRelated`, ~3 KB) — and fetches them in parallel.
+  The artist detail drops from ~1 MB of upstream JSON to ~5 KB, the top tracks
+  to ~75 KB and the related artists to ~3 KB; only the album list keeps its
+  nested track lists, which gw-light does not let a caller switch off.
 - What remains is the upstream itself: one gw-light/Pipe call (~220-500 ms)
   plus the `media.deezer.com` call that turns the media token into a playable
   URL (~80-200 ms). Deezer's edge occasionally stalls for several seconds —

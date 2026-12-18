@@ -249,6 +249,10 @@ paths:
       tags: [Legacy]
       operationId: gwGetArtist
       summary: Get an artist (gw-light)
+      description: >-
+        The artist as gw-light's artist view reports it. `bio` carries the
+        full biography of the artist page's biography tab; the artist page
+        header used to expose a truncated copy of it.
       parameters:
         - $ref: "#/components/parameters/ArtistId"
       responses:
@@ -325,6 +329,10 @@ paths:
       tags: [Legacy]
       operationId: gwListArtistRelated
       summary: List related artists (gw-light)
+      description: >-
+        A page of related artists. gw-light's related-artist view carries up
+        to 20 artists for an artist; the artist page header used to expose
+        only the first six of them.
       parameters:
         - $ref: "#/components/parameters/ArtistId"
         - $ref: "#/components/parameters/Limit"
